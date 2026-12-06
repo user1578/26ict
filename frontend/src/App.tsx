@@ -1,73 +1,49 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { RecommendationPanel } from './components/RecommendationPanel.tsx'
-import { recommend, readPlanning, savePlanning, type PlanningBundle, type PlanningInput, type Recommendation, type Place } from './services/recommendations.ts'
-import { registerPlaces } from './services/dataset.ts'
-import { AgentRail } from './components/AgentRail.tsx'
-import { BudgetRail } from './components/BudgetRail.tsx'
-import { DecisionDock } from './components/DecisionDock.tsx'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ExplorePage, type TripFormValues } from './components/ExplorePage.tsx'
+import { GuidePage } from './components/GuidePage.tsx'
 import { HistoryDrawer } from './components/HistoryDrawer.tsx'
-import { MissionBar } from './components/MissionBar.tsx'
-import { RouteSpine } from './components/RouteSpine.tsx'
-import { SetupScreen, type TripFormValues } from './components/SetupScreen.tsx'
+import { HomePage } from './components/HomePage.tsx'
 import { SignalSheet } from './components/SignalSheet.tsx'
-import { CheckList } from './components/ui.tsx'
+import { SiteFooter, SiteHeader } from './components/SiteLayout.tsx'
+import { CheckList, Icon } from './components/ui.tsx'
 import { useTheme } from './hooks/useTheme.ts'
-import { readTripId, syncUrl } from './lib/url.ts'
+import { lastTripId, pageUrl, readPage, readTripId, rememberTripId, type Page } from './lib/url.ts'
 import { ApiError, describeApiError } from './services/apiError.ts'
-import {
-  confirmTrace,
-  createPlanTrace,
-  reportEventTrace,
-  type TraceRun,
-} from './services/agentTrace.ts'
-import { apiModeLabel, createApi, resolveApiMode } from './services/client.ts'
-import {
-  buildCandidatePlans,
-  buildClosureEvent,
-  buildCreateTripRequest,
-  buildDelayEvent,
-  buildDraftRequests,
-  newId,
-  nextEventId,
-  type TripFormInput,
-} from './services/planner.ts'
-import type { DraftView, EventKind, TripView, Validation, VersionView } from './types.ts'
+import { createApi, resolveApiMode } from './services/client.ts'
+import { registerPlaces } from './services/dataset.ts'
+import { endpoint, resolvePlace } from './services/placeSearch.ts'
+import { recommend, readPlanning, savePlanning, type PlanningBundle, type PlanningInput, type Recommendation, type Place } from './services/recommendations.ts'
+import { buildCandidatePlans, buildClosureEvent, buildCreateTripRequest, buildDelayEvent, buildDraftRequests, newId, nextEventId, type TripFormInput } from './services/planner.ts'
+import { addDays, formatDate } from './services/time.ts'
+import type { DraftView, PutEventRequest, TripView, Validation, VersionView } from './types.ts'
 
-const DEFAULT_FORM: TripFormValues = {
-  city: '杭州',
-  originCity: '上海',
-  arrivalStation: '杭州站',
-  returnStation: '杭州站',
-  arrivalTime: '09:00',
-  keywords: '风景名胜',
-  otherCosts: '',
-  startDate: new Date(Date.now()+86400000).toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'}),
-  endDate: new Date(Date.now()+2*86400000).toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'}),
-  partySize: '3',
-  budget: '1300',
-  walkingLimit: '20',
-  allowedModes: ['transit','walking'],
-  returnTime: '17:00',
-  stayTogether: true,
+function initialForm(demo: boolean): TripFormValues {
+  const today = formatDate(new Date().toISOString())
+  const destination = endpoint(demo ? '武汉' : '杭州')
+  const station = destination.place?.station ?? destination.text
+  return {
+    origin: endpoint('上海'), destination, arrivalStation: station, returnStation: station,
+    startDate: addDays(today, 1), endDate: addDays(today, 2), arrivalTime: '09:00', returnTime: '17:00',
+    keywords: '风景名胜', otherCosts: '', partySize: '3', budget: '1300', walkingLimit: '20',
+    allowedModes: ['transit', 'walking'], stayTogether: true,
+  }
 }
 
-const RECOVERABLE_CODES = new Set([
-  'revision_conflict',
-  'draft_token_conflict',
-  'draft_stale',
-  'event_set_conflict',
-])
-
-type Sheet = 'signal' | 'history' | null
+const recoverable = new Set(['revision_conflict', 'draft_token_conflict', 'draft_stale', 'event_set_conflict'])
+const money = /^\d+(\.\d{1,2})?$/
+type RouteState = { page: Page; tripId: string | null }
+const readRoute = (): RouteState => ({ page: readPage(), tripId: readTripId() })
 
 export default function App() {
-  const [mode] = useState(() => resolveApiMode())
+  const [mode] = useState(resolveApiMode)
   const api = useMemo(() => createApi(mode), [mode])
-  const { theme, toggle: toggleTheme } = useTheme()
-
-  const [form, setForm] = useState<TripFormValues>(DEFAULT_FORM)
+  const { theme, toggle } = useTheme()
+  const [route, setRoute] = useState(readRoute)
+  const routeRef = useRef(route)
+  const [form, setForm] = useState(() => initialForm(mode === 'mock'))
   const [formError, setFormError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<string | null>(null)
+  const busy = progress !== null
   const [error, setError] = useState<string | null>(null)
   const [errorValidation, setErrorValidation] = useState<Validation | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -75,433 +51,327 @@ export default function App() {
   const [trip, setTrip] = useState<TripView | null>(null)
   const [drafts, setDrafts] = useState<DraftView[]>([])
   const [versions, setVersions] = useState<VersionView[]>([])
-  const [trace, setTrace] = useState<TraceRun | null>(null)
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null)
-  const [sheet, setSheet] = useState<Sheet>(null)
-  const [restoring, setRestoring] = useState(false)
+  const [sheet, setSheet] = useState<'signal' | 'history' | null>(null)
+  const [failedRestore, setFailedRestore] = useState<string | null>(null)
 
-  const handleChange = (patch: Partial<TripFormValues>) => {
-    setForm((previous) => ({ ...previous, ...(patch.city ? { arrivalStation: `${patch.city}站`, returnStation: `${patch.city}站` } : {}), ...patch }))
+  const guideId = mode === 'real' ? trip?.trip_id ?? (planning ? null : lastTripId()) : null
+  const restoring = mode === 'real' && route.page === 'guide' && !!route.tripId && route.tripId !== trip?.trip_id && route.tripId !== failedRestore
+
+  function clearMessages() {
+    setError(null)
+    setErrorValidation(null)
+    setNotice(null)
+  }
+
+  const navigate = useCallback((page: Page, tripId: string | null, replace = false) => {
+    const next = { page, tripId: page === 'guide' && mode === 'real' ? tripId : null }
+    const url = pageUrl(page, mode, tripId)
+    if (`${location.pathname}${location.search}` !== url) {
+      if (replace) window.history.replaceState(null, '', url)
+      else window.history.pushState(null, '', url)
+    }
+    setSheet(null)
+    routeRef.current = next
+    setRoute(next)
+  }, [mode])
+
+  function openPage(page: Page) {
+    clearMessages()
+    if (page === 'guide') setFailedRestore(null)
+    navigate(page, page === 'guide' ? guideId : null)
+  }
+
+  function changeForm(patch: Partial<TripFormValues>) {
+    setForm(previous => {
+      const nextDestination = patch.destination
+      const changed = nextDestination && nextDestination.place?.name !== previous.destination.place?.name
+      const station = nextDestination?.place?.station ?? nextDestination?.place?.name ?? ''
+      return { ...previous, ...(changed ? { arrivalStation: station, returnStation: station } : {}), ...patch }
+    })
     setFormError(null)
   }
 
-  const refresh = useCallback(
-    async (tripId: string) => {
-      const [nextTrip, nextDrafts, nextVersions] = await Promise.all([
-        api.getTrip(tripId),
-        api.getDrafts(tripId),
-        api.getVersions(tripId),
-      ])
-      setTrip(nextTrip)
-      setDrafts(nextDrafts)
-      setVersions(nextVersions.length > 0 ? nextVersions : [nextTrip.current_plan])
-      return nextTrip
-    },
-    [api],
-  )
+  const readTripState = useCallback(async (id: string) => {
+    const [savedTrip, savedDrafts, savedVersions] = await Promise.all([api.getTrip(id), api.getDrafts(id), api.getVersions(id)])
+    return { savedTrip, savedDrafts, savedVersions: savedVersions.length ? savedVersions : [savedTrip.current_plan] }
+  }, [api])
 
-  const handleError = useCallback(
-    async (caught: unknown, tripId: string | null) => {
-      const apiError = caught instanceof ApiError ? caught : null
-      setError(describeApiError(caught))
-      setErrorValidation(apiError?.validation ?? null)
-      if (apiError && tripId && RECOVERABLE_CODES.has(apiError.code)) {
-        try {
-          await refresh(tripId)
-          setNotice('服务端状态已变化，已刷新最新版本与候选；请重新对比后再操作。')
-        } catch {
-          // 刷新失败时保留原始错误
-        }
-      }
-    },
-    [refresh],
-  )
+  const refresh = useCallback(async (id: string) => {
+    const { savedTrip, savedDrafts, savedVersions } = await readTripState(id)
+    setTrip(savedTrip)
+    setDrafts(savedDrafts)
+    setVersions(savedVersions)
+    return savedTrip
+  }, [readTripState])
 
-  const rememberTrip = useCallback(
-    (nextTrip: TripView) => {
-      if (mode === 'real') syncUrl(nextTrip.trip_id, mode)
-    },
-    [mode],
-  )
+  async function handleError(caught: unknown, id?: string) {
+    setError(describeApiError(caught))
+    setErrorValidation(caught instanceof ApiError ? caught.validation ?? null : null)
+    if (id && caught instanceof ApiError && recoverable.has(caught.code)) {
+      try {
+        await refresh(id)
+        setNotice('行程已有更新，请查看最新版本，再选择调整方案。')
+      } catch { /* Retain the actionable error from the original operation. */ }
+    }
+  }
 
-  const handleCreate = async () => {
+  function rememberTrip(saved: TripView) {
+    if (mode === 'real') {
+      rememberTripId(saved.trip_id)
+      if (routeRef.current.page === 'guide') navigate('guide', saved.trip_id, true)
+    }
+  }
+
+  async function handleCreate() {
+    if (busy) return
     const partySize = Number(form.partySize)
-    const walkingLimit = form.walkingLimit.trim() === '' ? null : Number(form.walkingLimit)
     const budget = form.budget.trim()
+    const otherCosts = form.otherCosts.trim()
+    const walkingLimit = form.walkingLimit.trim() === '' ? null : Number(form.walkingLimit)
+    if (!form.allowedModes.length) { setFormError('请至少选择一种出行方式'); return }
+    if (!form.origin.text.trim() || !form.destination.text.trim()) { setFormError('请填写出发地和目的地。'); return }
+    if (!form.startDate || !form.endDate || form.endDate < form.startDate || form.endDate > addDays(form.startDate, 6)) {
+      setFormError('请选择连续 1 到 7 天，返回日期须晚于或等于出发日期。'); return
+    }
+    if (form.startDate === form.endDate && form.arrivalTime >= form.returnTime) {
+      setFormError('当天抵达时间须早于返程到站时间。'); return
+    }
+    if (!Number.isInteger(partySize) || partySize < 1 || partySize > 10) { setFormError('同行人数可选 1 到 10 人。'); return }
+    if (!money.test(budget) || !/[1-9]/.test(budget)) { setFormError('预算须大于 0，最多两位小数。'); return }
+    if (otherCosts && !money.test(otherCosts)) { setFormError('其他费用须为非负金额，最多两位小数。'); return }
+    if (walkingLimit !== null && (!Number.isInteger(walkingLimit) || walkingLimit < 0 || walkingLimit > 240)) {
+      setFormError('每段步行上限须在 0 到 240 分钟之间。'); return
+    }
+    if (!form.keywords.trim()) { setFormError('请在更多偏好里填写想逛的景点类型。'); return }
 
-    if (form.allowedModes.length===0) { setFormError('请至少选择一种出行方式'); return }
-    if (!form.city.trim()) {
-      setFormError('请填写城市')
-      return
-    }
-    if (!form.startDate || !form.endDate) {
-      setFormError('请选择出发与返回日期')
-      return
-    }
-    if (form.endDate < form.startDate) {
-      setFormError('返回日期不能早于出发日期')
-      return
-    }
-    if (!Number.isInteger(partySize) || partySize < 1 || partySize > 10) {
-      setFormError('同行人数必须是 1～10 的整数')
-      return
-    }
-    if (!/^\d+(\.\d{1,2})?$/.test(budget) || Number(budget) <= 0) {
-      setFormError('预算必须是大于 0、最多两位小数的数字')
-      return
-    }
-    if (walkingLimit !== null && (!Number.isInteger(walkingLimit) || walkingLimit < 0)) {
-      setFormError('每次步行时长必须是非负整数')
-      return
-    }
-
-    const input: TripFormInput = {
-      city: form.city.trim(),
-      startDate: form.startDate,
-      endDate: form.endDate,
-      partySize,
-      budgetCny: budget,
-      walkingLimit,
-      returnTime: form.returnTime,
-      stayTogether: form.stayTogether,
-    }
-
-    setBusy(true)
+    clearMessages()
     setFormError(null)
-    setError(null)
-    setErrorValidation(null)
+    setProgress(mode === 'real' ? '正在查找出发地和目的地…' : '正在准备武汉演示行程…')
+    const submittedRoute = routeRef.current
     try {
       if (mode === 'real') {
-        if (!form.originCity.trim() || !form.arrivalStation.trim() || !form.returnStation.trim() || !form.keywords.trim()) {
-          setFormError('请填写出发地、抵达点、返程车站和景点关键词')
-          return
+        const [origin, destination] = await Promise.all([resolvePlace(form.origin, '出发地'), resolvePlace(form.destination, '目的地')])
+        const station = destination.station ?? destination.name
+        const query: PlanningInput = {
+          origin_city: origin.name, city: destination.planning_city,
+          arrival_station: form.arrivalStation.trim() || station, return_station: form.returnStation.trim() || station,
+          keywords: form.keywords.trim(), start_date: form.startDate, end_date: form.endDate, party_size: partySize,
+          budget_cny: budget, max_walking_minutes_per_leg: walkingLimit, arrival_time: form.arrivalTime,
+          return_time: form.returnTime, stay_together: form.stayTogether, other_costs_cny: otherCosts || null, allowed_modes: form.allowedModes,
         }
-        const query: PlanningInput = { origin_city:form.originCity.trim(),city:input.city,
-          arrival_station:form.arrivalStation.trim(),return_station:form.returnStation.trim(),keywords:form.keywords.trim(),
-          start_date:input.startDate,end_date:input.endDate,party_size:input.partySize,budget_cny:input.budgetCny,
-          max_walking_minutes_per_leg:input.walkingLimit,arrival_time:form.arrivalTime,return_time:input.returnTime,
-          stay_together:input.stayTogether,other_costs_cny:form.otherCosts.trim() || null, allowed_modes:form.allowedModes }
-        const bundle = await recommend(query)
+        setForm(previous => ({ ...previous, origin: { text: origin.name, place: origin }, destination: { text: destination.name, place: destination },
+          arrivalStation: query.arrival_station, returnStation: query.return_station }))
+        setProgress('正在查询地图、天气和路线，核对时间与预算…')
+        const bundle = { ...await recommend(query), map_selection: { origin: { text: origin.name, place: origin }, destination: { text: destination.name, place: destination } } }
         registerPlaces(bundle.places)
         setPlanning(bundle)
-        setNotice(`已完成地图与天气查询，取得 ${bundle.candidates.length} 份旅行建议；请选择方案核对后保存。`)
-        return
+        setTrip(null)
+        setDrafts([])
+        setVersions([])
+      } else {
+        if (form.destination.place?.name !== '武汉') { setFormError('演示行程只提供武汉样例，请选择武汉。'); return }
+        const input: TripFormInput = {
+          city: '武汉', startDate: form.startDate, endDate: form.endDate, partySize, budgetCny: budget,
+          walkingLimit, returnTime: form.returnTime, stayTogether: form.stayTogether,
+        }
+        const created = await api.createTrip(buildCreateTripRequest(input))
+        setPlanning(null)
+        setTrip(created)
+        setDrafts([])
+        setVersions([created.current_plan])
+        setNotice('已创建武汉演示行程。旅行地点、费用和变动均为模拟。')
       }
-      const created = await api.createTrip(buildCreateTripRequest(input))
-      setTrip(created)
-      setDrafts([])
-      setVersions([created.current_plan])
-      setTrace(createPlanTrace(created))
       setSelectedDraftId(null)
-      setNotice(
-        `已创建正式版本 V1（${apiModeLabel(mode)}），核验 ${created.current_plan.validation.overall}。演示数据仅供体验，不构成真实业务凭证。`,
-      )
-      rememberTrip(created)
+      if (routeRef.current === submittedRoute) navigate('guide', null)
     } catch (caught) {
-      await handleError(caught, null)
-    } finally {
-      setBusy(false)
-    }
+      await handleError(caught)
+    } finally { setProgress(null) }
   }
 
-  const handleChooseStay = async (place: Place) => {
+  async function handleChooseStay(place: Place) {
     if (!planning || busy) return
-    setBusy(true); setError(null)
+    clearMessages()
+    setProgress('正在按所选住处重新查询交通…')
     try {
-      const input={ ...planning.input, lodging_poi_id:place.poi_id, lodging_name:place.name }
-      const bundle=await recommend(input,trip?.trip_id)
+      const input = { ...planning.input, lodging_poi_id: place.poi_id, lodging_name: place.name }
+      const bundle = { ...await recommend(input, trip?.trip_id), map_selection: planning.map_selection }
       registerPlaces(bundle.places)
       setPlanning(bundle)
-      if (trip) savePlanning(trip.trip_id,bundle)
-      setNotice(`已将${place.name}纳入住宿往返路线。房态、价格及入住条件仍需确认。`)
-    } catch(caught) { await handleError(caught,trip?.trip_id ?? null) }
-    finally { setBusy(false) }
+      if (trip) savePlanning(trip.trip_id, bundle)
+      if (bundle.candidates.some(candidate => candidate.lodging?.poi_id === place.poi_id)) {
+        setNotice(`已按 ${place.name} 的位置更新路线。房态、价格和入住条件请向酒店确认。`)
+      } else {
+        setNotice(`这次未能核实 ${place.name} 的位置，住宿交通还需确认。`)
+      }
+    } catch (caught) { await handleError(caught, trip?.trip_id) }
+    finally { setProgress(null) }
   }
 
-  const handleSaveRecommendation = async (candidate: Recommendation) => {
+  async function handleSave(candidate: Recommendation) {
     if (!planning || busy || candidate.validation.overall !== 'PASS') return
-    setBusy(true)
-    setError(null)
+    clearMessages()
+    setProgress('正在保存行程…')
     try {
-      const created = await api.createTrip({ ...planning.trip_request, request_id:newId('create'), trip_id:newId('trip'), plan:candidate.plan })
+      const created = await api.createTrip({ ...planning.trip_request, request_id: newId('create'), trip_id: newId('trip'), plan: candidate.plan })
       setTrip(created)
       setDrafts([])
       setVersions([created.current_plan])
-      setTrace(null)
       savePlanning(created.trip_id, planning)
       rememberTrip(created)
-      setNotice('已按你的选择保存正式行程 V1。')
-    } catch (caught) { await handleError(caught,null) }
-    finally { setBusy(false) }
+      setNotice('已保存为正式行程 V1。')
+    } catch (caught) { await handleError(caught) }
+    finally { setProgress(null) }
   }
 
-  const updateRecommendations = async (fresh: TripView, context: PlanningBundle) => {
-    const bundle = await recommend(context.input, fresh.trip_id)
+  async function updateRecommendations(fresh: TripView, context: PlanningBundle) {
+    const bundle = { ...await recommend(context.input, fresh.trip_id), map_selection: context.map_selection }
     registerPlaces(bundle.places)
-    const eligible = bundle.candidates.filter(c=>c.validation.overall==='PASS')
-    const requests = buildDraftRequests(fresh, eligible.map(c=>({key:c.profile,label:c.label,description:c.reason,plan:c.plan})))
-    for (const request of requests) await api.createDraft(fresh.trip_id,request)
+    const eligible = bundle.candidates.filter(candidate => candidate.validation.overall === 'PASS')
+    const requests = buildDraftRequests(fresh, eligible.map(candidate => ({
+      key: candidate.profile, label: candidate.label, description: candidate.reason, plan: candidate.plan,
+    })))
     setPlanning(bundle)
-    savePlanning(fresh.trip_id,bundle)
-    await refresh(fresh.trip_id)
-    setTrace(null)
-    return { bundle, count:requests.length }
-  }
-
-  const handleRequery = async () => {
-    if (!trip || !planning || busy) return
-    setBusy(true)
-    setError(null)
+    savePlanning(fresh.trip_id, bundle)
     try {
-      const fresh=await api.getTrip(trip.trip_id)
-      const result=await updateRecommendations(fresh,planning)
-      setNotice(`已重新查询调整候选；${result.count} 份通过必要核验并保存为草案，其余仅供核对。`)
-    } catch(caught) { await handleError(caught,trip.trip_id) }
-    finally { setBusy(false) }
+      for (const request of requests) await api.createDraft(fresh.trip_id, request)
+    } catch (caught) {
+      try { await refresh(fresh.trip_id) } catch { /* Keep the original draft submission error. */ }
+      throw caught
+    }
+    await refresh(fresh.trip_id)
+    setSelectedDraftId(null)
+    return requests.length
   }
 
-  const reportEvent = async (
-    build: (fresh: TripView) => ReturnType<typeof buildDelayEvent>,
-    label: string,
-    kind: EventKind,
-  ) => {
-    if (!trip || busy) return
-    if (mode === 'real' && !planning) { setSheet(null); setError('本机缺少此旅行的规划上下文，请在原浏览器恢复资料或重新创建旅行。'); return }
-    setBusy(true)
-    setError(null)
-    setErrorValidation(null)
-    setSheet(null)
+  async function handleRequery() {
+    if (!trip || !planning || busy) return
+    clearMessages()
+    setProgress('正在核对最新变动，查询可用的调整方案…')
     try {
       const fresh = await api.getTrip(trip.trip_id)
-      const eventId = nextEventId(fresh)
-      await api.putEvent(fresh.trip_id, eventId, build(fresh))
-      const updated = await api.getTrip(fresh.trip_id)
-      if (mode === 'real' && planning) {
-        const result=await updateRecommendations(updated,planning)
-        setNotice(`${label}：已保存用户上报，生成 ${result.bundle.candidates.length} 份调整候选；${result.count} 份可供正式核验。未核实异常会阻止确认。`)
-        return
-      }
-      const candidates = buildCandidatePlans(updated)
-      const draftRequests = buildDraftRequests(updated, candidates)
-      for (const draftRequest of draftRequests) {
-        await api.createDraft(updated.trip_id, draftRequest)
-      }
-      const refreshed = await refresh(fresh.trip_id)
-      setTrace(reportEventTrace(refreshed ?? updated, kind, eventId))
-      setSelectedDraftId(null)
-      setNotice(
-        `${label}：已记录 ${eventId}（演示数据），生成 ${draftRequests.length} 份候选草案；请在决策坞对比后确认。`,
-      )
-      rememberTrip(updated)
-    } catch (caught) {
-      await handleError(caught, trip.trip_id)
-    } finally {
-      setBusy(false)
-    }
+      const count = await updateRecommendations(fresh, planning)
+      setNotice(count ? `已找到 ${count} 份可以比较和确认的调整方案。` : '已更新建议。还有条件待核实，暂不能确认新版本。')
+    } catch (caught) { await handleError(caught, trip.trip_id) }
+    finally { setProgress(null) }
   }
 
-  const handleConfirm = async (draft: DraftView) => {
+  async function reportEvent(build: (fresh: TripView) => PutEventRequest, label: string) {
     if (!trip || busy) return
-    const extra = planning?.candidates.find(c=>JSON.stringify(c.plan)===JSON.stringify(draft.plan))
-    if (mode === 'real' && (!planning || !extra || extra.validation.overall!=='PASS')) { setError('天气、费用或路线证据不足，不能确认'); return }
-    setBusy(true)
-    setError(null)
-    setErrorValidation(null)
-    try {
-      const version = await api.confirmDraft(trip.trip_id, draft.draft_id, {
-        request_id: newId('confirm'),
-        base_version: draft.base_version,
-        event_revision: draft.event_revision,
-        history_revision: draft.history_revision,
-        user_confirmed: true,
-        confirmed_by: 'demo-user',
-      })
-      const refreshed = await refresh(trip.trip_id)
-      setTrace(mode === 'mock' || !planning ? confirmTrace(draft.draft_id, version.version) : null)
-      setSelectedDraftId(null)
-      setNotice(
-        `已确认选择，行程已保存为 V${version.version}；其他候选已失效。`,
-      )
-      if (refreshed) rememberTrip(refreshed)
-    } catch (caught) {
-      await handleError(caught, trip.trip_id)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleReset = () => {
-    setPlanning(null)
-    setTrip(null)
-    setDrafts([])
-    setVersions([])
-    setTrace(null)
-    setSelectedDraftId(null)
-    setNotice(null)
-    setError(null)
-    setErrorValidation(null)
-    setFormError(null)
+    clearMessages()
     setSheet(null)
-    if (mode === 'real') syncUrl(null, mode)
-  }
-
-  // 恢复：真实模式下按 ?trip= 重新拉取正式状态（刷新不丢）
-  useEffect(() => {
-    const tripId = readTripId()
-    if (!tripId) return
-    if (mode === 'mock') {
-      setNotice('演示行程无法按链接恢复；请重新创建行程。')
+    if (mode === 'real' && !planning) {
+      setError('此浏览器缺少此旅行的规划上下文。请用原来规划这趟旅行的浏览器打开。')
       return
     }
-    let cancelled = false
-    setRestoring(true)
-    void (async () => {
-      try {
-        const [restoredTrip, restoredDrafts, restoredVersions] = await Promise.all([
-          api.getTrip(tripId),
-          api.getDrafts(tripId),
-          api.getVersions(tripId),
-        ])
-        if (cancelled) return
-        const cached=readPlanning(tripId)
-        if (cached) { registerPlaces(cached.places); setPlanning(cached) }
-        setTrip(restoredTrip)
-        setDrafts(restoredDrafts)
-        setVersions(restoredVersions.length > 0 ? restoredVersions : [restoredTrip.current_plan])
-        setTrace(null)
-        setNotice(`已恢复保存的行程 · 版本 V${restoredTrip.current_version}`)
-      } catch (caught) {
-        if (cancelled) return
-        if (caught instanceof ApiError && caught.status === 404) {
-          syncUrl(null, mode)
-          setNotice('链接中的行程不存在，已回到创建页。')
-        } else {
-          setError(describeApiError(caught))
-          setErrorValidation(caught instanceof ApiError ? caught.validation ?? null : null)
-        }
-      } finally {
-        if (!cancelled) setRestoring(false)
+    setProgress('正在保存你上报的行程变动…')
+    try {
+      const fresh = await api.getTrip(trip.trip_id)
+      await api.putEvent(fresh.trip_id, nextEventId(fresh), build(fresh))
+      const updated = await refresh(fresh.trip_id)
+      setProgress('正在查看哪些安排需要调整…')
+      if (mode === 'real' && planning) {
+        await updateRecommendations(updated, planning)
+        setNotice(`${label}已记录。未核实异常会阻止确认，已保存的行程继续生效。`)
+      } else {
+        for (const request of buildDraftRequests(updated, buildCandidatePlans(updated))) await api.createDraft(updated.trip_id, request)
+        await refresh(updated.trip_id)
+        setNotice(`${label}已记录（演示）。可以比较调整方案。`)
       }
-    })()
-    return () => {
-      cancelled = true
+    } catch (caught) { await handleError(caught, trip.trip_id) }
+    finally { setProgress(null) }
+  }
+
+  async function handleConfirm(draft: DraftView) {
+    if (!trip || busy || draft.status !== 'pending' || draft.validation.overall !== 'PASS') return
+    const extra = planning?.candidates.find(candidate => JSON.stringify(candidate.plan) === JSON.stringify(draft.plan))
+    if (mode === 'real' && extra?.validation.overall !== 'PASS') { setError('天气、费用或路线资料还需核实，暂不能确认。'); return }
+    clearMessages()
+    setProgress('正在保存你确认的行程…')
+    try {
+      const version = await api.confirmDraft(trip.trip_id, draft.draft_id, {
+        request_id: newId('confirm'), base_version: draft.base_version, event_revision: draft.event_revision,
+        history_revision: draft.history_revision, user_confirmed: true, confirmed_by: 'demo-user',
+      })
+      await refresh(trip.trip_id)
+      setSelectedDraftId(null)
+      setNotice(`已保存为正式行程 V${version.version}。`)
+    } catch (caught) { await handleError(caught, trip.trip_id) }
+    finally { setProgress(null) }
+  }
+
+  useEffect(() => {
+    function onPopState() {
+      routeRef.current = readRoute()
+      setRoute(routeRef.current)
+      setSheet(null)
+      setFailedRestore(null)
     }
-    // 仅首次挂载恢复
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
-  // 创建/确认后回到顶部，避免移动端停在长页中部
   useEffect(() => {
-    window.scrollTo(0, 0)
-  }, [trip?.trip_id, trip?.current_version])
+    const id = route.tripId
+    if (!restoring || !id) return
+    let active = true
+    void readTripState(id).then(({ savedTrip, savedDrafts, savedVersions }) => {
+      if (!active) return
+      const cached = readPlanning(id)
+      if (cached) {
+        registerPlaces(cached.places)
+        const input = cached.input
+        setForm({
+          origin: cached.map_selection?.origin ?? endpoint(input.origin_city), destination: cached.map_selection?.destination ?? endpoint(input.city),
+          arrivalStation: input.arrival_station, returnStation: input.return_station, arrivalTime: input.arrival_time, returnTime: input.return_time,
+          startDate: input.start_date, endDate: input.end_date, partySize: String(input.party_size), budget: input.budget_cny,
+          keywords: input.keywords, otherCosts: input.other_costs_cny ?? '', allowedModes: input.allowed_modes ?? ['transit', 'walking'],
+          walkingLimit: input.max_walking_minutes_per_leg === null ? '' : String(input.max_walking_minutes_per_leg), stayTogether: input.stay_together,
+        })
+      }
+      setPlanning(cached)
+      setTrip(savedTrip)
+      setDrafts(savedDrafts)
+      setVersions(savedVersions)
+      setSelectedDraftId(null)
+      rememberTripId(id)
+    }).catch((caught: unknown) => {
+      if (!active) return
+      setFailedRestore(id)
+      setTrip(null)
+      setPlanning(null)
+      setError(caught instanceof ApiError && caught.status === 404 ? '没有找到这趟行程，请核对链接。' : describeApiError(caught))
+    })
+    return () => { active = false }
+  }, [route.tripId, restoring, readTripState])
 
-  const pendingDrafts = drafts.filter((draft) => draft.status === 'pending')
-  const selectedDraft =
-    drafts.find((draft) => draft.draft_id === selectedDraftId && draft.status === 'pending') ??
-    pendingDrafts[0] ??
-    null
-  const hasDock = pendingDrafts.length > 0
+  useEffect(() => { window.scrollTo({ top: 0, behavior: 'instant' }) }, [route.page])
 
-  return (
-    <div className={`app ${hasDock ? 'has-dock' : ''}`}>
-      <MissionBar
-        mode={mode}
-        trip={trip}
-        busy={busy}
-        hasTrace={trace !== null}
-        theme={theme}
-        hasDrafts={hasDock}
-        onToggleTheme={toggleTheme}
-        onOpenHistory={() => setSheet('history')}
-        onOpenSignal={() => setSheet('signal')}
-        onReset={handleReset}
-      />
+  const selectedDraft = drafts.find(draft => draft.draft_id === selectedDraftId && draft.status === 'pending')
+    ?? drafts.find(draft => draft.status === 'pending') ?? null
+  const messages = <>
+    {notice && <div className="travel-message" role="status"><span>{notice}</span><button type="button" className="icon-btn" aria-label="关闭提示" onClick={() => setNotice(null)}><Icon name="close" /></button></div>}
+    {error && <div className="travel-callout issue-callout" role="alert"><strong>这一步未完成</strong><p>{error}</p>
+      {errorValidation && <details className="travel-details"><summary>查看原因</summary><CheckList checks={errorValidation.checks} /></details>}</div>}
+  </>
 
-      {notice && (
-        <div className="notice-bar" role="status">
-          <strong>Notice</strong>
-          <span>{notice}</span>
-          <button type="button" className="dismiss" onClick={() => setNotice(null)} aria-label="关闭提示">
-            ×
-          </button>
-        </div>
-      )}
-
-      {error && (
-        <section className="error-panel" role="alert">
-          <h2>操作未完成</h2>
-          <p>{error}</p>
-          {errorValidation && <CheckList checks={errorValidation.checks} />}
-        </section>
-      )}
-
-      {restoring ? (
-        <div className="loading-screen" aria-live="polite">
-          <span className="badge badge-neutral">读取已保存行程</span>
-          <div className="skeleton wide" />
-          <div className="skeleton skeleton tall" />
-          <div className="skeleton wide" />
-          <p className="form-hint">正在读取行程与版本记录…</p>
-        </div>
-      ) : !trip ? (
-        <>
-        <SetupScreen
-          values={form}
-          error={formError}
-          busy={busy}
-          mode={mode}
-          onChange={handleChange}
-          onSubmit={handleCreate}
-        />
-        {planning && <RecommendationPanel key={JSON.stringify(planning.input)} bundle={planning} busy={busy} formal={false} onSave={handleSaveRecommendation} onChooseStay={handleChooseStay}/>}
-        </>
-      ) : (
-        <>
-          <BudgetRail trip={trip} />
-          {planning && <><div className="form-actions"><button type="button" className="btn btn-ghost" disabled={busy} data-testid="refresh-recommendations" onClick={handleRequery}>重新查询调整候选</button></div><RecommendationPanel key={JSON.stringify(planning.input)} bundle={planning} busy={busy} formal onSave={handleSaveRecommendation} onChooseStay={handleChooseStay}/></> }
-          <details className="formal-records" open={planning?.needs_refresh || undefined}><summary>查看已保存行程与变更记录</summary><div className="console">
-            <RouteSpine
-              trip={trip}
-              candidatePlan={selectedDraft?.plan ?? null}
-              candidateLabel={selectedDraft?.draft_id ?? null}
-            />
-            <aside className="rail-col">
-              <AgentRail trace={trace} running={busy} />
-            </aside>
-          </div></details>
-          {hasDock && (
-            <DecisionDock
-              trip={trip}
-              drafts={drafts}
-              busy={busy}
-              selectedDraftId={selectedDraft?.draft_id ?? null}
-              recommendationChecks={planning?.candidates ?? []}
-              requireRecommendation={mode === 'real'}
-              onSelect={setSelectedDraftId}
-              onConfirm={handleConfirm}
-            />
-          )}
-        </>
-      )}
-
-      {sheet === 'signal' && trip && (
-        <SignalSheet
-          trip={trip}
-          busy={busy}
-          real={mode === 'real'}
-          onClose={() => setSheet(null)}
-          onReportDelay={() => void reportEvent(fresh=> mode === 'real' ? {...buildDelayEvent(fresh), source:'reported', verification_status:'unverified', evidence_ref:`user-report:${newId('delay')}`} : buildDelayEvent(fresh), '行程延误', 'train_delay')}
-          onReportClosure={() => void reportEvent(fresh=> mode === 'real' ? {...buildClosureEvent(fresh), poi_id:fresh.current_plan.plan.activities.at(-1)!.poi_id, source:'reported', verification_status:'unverified', evidence_ref:`user-report:${newId('closure')}`} : buildClosureEvent(fresh), '地点关闭', 'poi_closed')}
-        />
-      )}
-      {sheet === 'history' && trip && (
-        <HistoryDrawer versions={versions} currentVersion={trip.current_version} onClose={() => setSheet(null)} />
-      )}
-
-      <footer className="footer">
-        <span>TravelGuard · 旅途智盾</span>
-        <span>{mode === 'mock' ? '演示数据' : '地图与天气仅供参考 · 未核实事项请出行前确认'}</span>
-      </footer>
-    </div>
-  )
+  return <div className="travel-site">
+    <a href="#main" className="skip-link">跳到主要内容</a>
+    <SiteHeader page={route.page} mode={mode} theme={theme} guideId={guideId} onNavigate={openPage} onToggleTheme={toggle} />
+    {route.page === 'home' && <HomePage mode={mode} onNavigate={openPage} onChooseCity={city => changeForm({ destination: endpoint(city) })} />}
+    {route.page === 'explore' && <ExplorePage values={form} busy={busy} progress={progress} formError={formError} demo={mode === 'mock'} messages={messages} onChange={changeForm} onSubmit={() => void handleCreate()} />}
+    {route.page === 'guide' && <GuidePage mode={mode} planning={planning} trip={trip} drafts={drafts} draft={selectedDraft} busy={busy}
+      restoring={restoring} messages={messages} progress={progress} onNavigate={openPage} onSave={candidate => void handleSave(candidate)}
+      onChooseStay={place => void handleChooseStay(place)} onSignal={() => setSheet('signal')} onHistory={() => setSheet('history')}
+      onRefresh={() => void handleRequery()} onSelect={setSelectedDraftId} onConfirm={draft => void handleConfirm(draft)} />}
+    {sheet === 'signal' && trip && <SignalSheet trip={trip} busy={busy} real={mode === 'real'} onClose={() => setSheet(null)}
+      onReportDelay={(activityId, minutes) => void reportEvent(fresh => mode === 'real'
+        ? { ...buildDelayEvent(fresh, activityId, minutes), source: 'reported', verification_status: 'unverified', evidence_ref: `user-report:${newId('delay')}` }
+        : buildDelayEvent(fresh), '交通延误')}
+      onReportClosure={(poiId, effectiveAt) => void reportEvent(fresh => mode === 'real'
+        ? { ...buildClosureEvent(fresh, poiId, effectiveAt), source: 'reported', verification_status: 'unverified', evidence_ref: `user-report:${newId('closure')}` }
+        : buildClosureEvent(fresh), '地点关闭')} />}
+    {sheet === 'history' && trip && <HistoryDrawer versions={versions} currentVersion={trip.current_version} onClose={() => setSheet(null)} />}
+    <SiteFooter />
+  </div>
 }

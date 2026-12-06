@@ -41,6 +41,15 @@ class Place(Contract):
     coordinate_system: Literal["GCJ-02"] = "GCJ-02"
 
 
+class PlaceSuggestion(Contract):
+    name: Text
+    planning_city: Text
+    district: str | None = None
+    address: str | None = None
+    location: Coordinates
+    kind: Literal['area', 'place']
+
+
 class RouteRequest(Contract):
     origin: Coordinates
     destination: Coordinates

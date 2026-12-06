@@ -1,10 +1,11 @@
 """Read-only planning boundary, replaceable by a future AgentArts planner."""
 from typing import Annotated
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from .amap_adapter import AmapAdapter
 from .qweather_adapter import QWeatherAdapter
 from .place_rules import LocalRuleStore
 from .external_api import HTTP
+from .external_schemas import PlaceSuggestion, ToolResult
 from .recommendations import RecommendationEngine, RecommendationInput, stamp
 from .travel_api import Store, PathId
 from .travel_schemas import TripView
@@ -18,6 +19,11 @@ def recommendation_engine(http: HTTP):
 
 
 Engine = Annotated[RecommendationEngine, Depends(recommendation_engine)]
+
+
+@router.get('/api/guide/places', response_model=ToolResult[list[PlaceSuggestion]])
+def guide_places(q: Annotated[str, Query(pattern=r'\S', max_length=100)], http: HTTP):
+    return AmapAdapter(http).suggest_places(q.strip())
 
 
 @router.post('/api/guide/nearby')

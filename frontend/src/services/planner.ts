@@ -268,18 +268,18 @@ export function nextEventId(trip: TripView): string {
 }
 
 /** 演示场景 1：东湖绿道段交通延误 45 分钟（模拟上报）。 */
-export function buildDelayEvent(trip: TripView): PutEventRequest {
-  const target =
-    trip.current_plan.plan.activities.find((activity) => activity.poi_id === POI.eastLakeGreenway) ??
-    trip.current_plan.plan.activities[1] ??
-    trip.current_plan.plan.activities[0]
+export function buildDelayEvent(trip: TripView, activityId?: string, minutes = 45): PutEventRequest {
+  const activities = trip.current_plan.plan.activities
+  const target = activityId ? activities.find(activity => activity.id === activityId)
+    : activities.find(activity => activity.poi_id === POI.eastLakeGreenway) ?? activities[1] ?? activities[0]
+  if (!target) throw new Error('这项安排已变更，请重新选择受延误影响的活动。')
   return {
     request_id: newId('event'),
     expected_event_revision: trip.event_revision,
     kind: 'train_delay',
     active: true,
     activity_id: target.id,
-    earliest_start_at: addMinutes(target.start_at, 45),
+    earliest_start_at: addMinutes(target.start_at, minutes),
     poi_id: null,
     effective_at: null,
     source: 'simulation',
@@ -289,8 +289,11 @@ export function buildDelayEvent(trip: TripView): PutEventRequest {
 }
 
 /** 演示场景 2：黄鹤楼临时闭馆（模拟上报，生效时间为行程最后一天 08:00）。 */
-export function buildClosureEvent(trip: TripView): PutEventRequest {
+export function buildClosureEvent(trip: TripView, poiId: string = POI.yellowCraneTower, effectiveAt?: string): PutEventRequest {
   const endDate = trip.end_date ?? trip.current_plan.plan.activities.at(-1)?.start_at.slice(0, 10) ?? ''
+  if (effectiveAt && !trip.current_plan.plan.activities.some(activity => activity.poi_id === poiId)) {
+    throw new Error('这项安排已变更，请重新选择关闭的地点。')
+  }
   return {
     request_id: newId('event'),
     expected_event_revision: trip.event_revision,
@@ -298,8 +301,8 @@ export function buildClosureEvent(trip: TripView): PutEventRequest {
     active: true,
     activity_id: null,
     earliest_start_at: null,
-    poi_id: POI.yellowCraneTower,
-    effective_at: toShanghaiIso(endDate, '08:00'),
+    poi_id: poiId,
+    effective_at: effectiveAt ?? toShanghaiIso(endDate, '08:00'),
     source: 'simulation',
     evidence_ref: 'simulation:event:poi-closure',
     verification_status: 'verified',

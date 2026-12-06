@@ -1,4 +1,5 @@
 import type { CreateTripRequest, TravelPlan, Validation } from '../types.ts'
+import type { Endpoint } from './placeSearch.ts'
 
 export interface PlanningInput {
   origin_city: string; city: string; arrival_station: string; return_station: string; keywords: string
@@ -16,6 +17,7 @@ export interface Evidence { source: string; fetched_at: string; source_ref: stri
 export interface ToolResult<T> { status: string; code: string; message: string; evidence: Evidence; data: T | null }
 export interface Weather { on_date: string; temperature_min_c: number; temperature_max_c: number
   conditions: string[]; risk_check: string; risk_factors: string[]; note: string }
+interface PlaceRules { ticket_price_cny: string | null }
 export interface SelectedRoute { mode: string; duration_minutes: number; walking_minutes: number | null
   distance_meters: number; cost_cny: string | null; evidence: Evidence }
 export interface Recommendation {
@@ -25,13 +27,14 @@ export interface Recommendation {
   missing_costs: string[]; warnings: string[]; feasibility: 'feasible' | 'unverified' | 'infeasible'
   lodging: Place | null
   walking_minutes: number | null; transport_minutes: number | null; unverified: string[]; plan: TravelPlan; validation: Validation
-  days: Array<{ date: string; activity_id: string; place: Place | null; rules: ToolResult<unknown>
+  days: Array<{ date: string; activity_id: string; place: Place | null; rules: ToolResult<PlaceRules>
     weather: ToolResult<Weather> | null; indoor_inferred: boolean | null; kind?: 'visit' | 'lodging' }>
   legs: Array<{ from_name: string; to_name: string; date: string; activity_id: string | null
     selected: SelectedRoute | null; options: { results: Array<ToolResult<Array<{duration_seconds: number; distance_meters: number; walking_seconds: number | null; cost_cny: string | null}>> & { mode: string }> } | null }>
 }
 export interface PlanningBundle {
   format_version?: number; needs_refresh?: boolean; distinct_shortfall?: number
+  map_selection?: { origin: Endpoint; destination: Endpoint }
   generator: string; agentarts_connected: false; input: PlanningInput; places: Place[]
   searches: Array<ToolResult<Place[]>>; arrival_candidates: Place[]; return_candidates: Place[]
   candidates: Recommendation[]

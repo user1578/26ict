@@ -41,9 +41,9 @@ function eventIso(event: EventView): string | null {
 
 function eventDetail(event: EventView): string {
   if (event.kind === 'train_delay') {
-    return `${poiName(event.poi_id ?? '') || event.activity_id || '受影响活动'} · 最早可开始 ${formatTime(
+    return `受影响的安排最早可在 ${formatTime(
       event.earliest_start_at,
-    )}`
+    )} 开始`
   }
   return `${poiName(event.poi_id ?? '')} · ${formatTime(event.effective_at)} 起关闭`
 }
@@ -117,12 +117,10 @@ function ActivityRow({
       <div className="activity-body">
         <div className="activity-main">
           <span className="activity-name">{poiName(activity.poi_id)}</span>
-          <span className="activity-id">{activity.id}</span>
         </div>
-        <p className="activity-sub">
-          {activity.poi_id}
-          {rule ? ` · 规则票价 ${formatCny(rule.ticket_price_cny)}（${rule.verification_status}）` : ''}
-        </p>
+        <details className="activity-sub"><summary>查看地点与依据</summary>
+          <p>{activity.poi_id}{rule ? ` · 规则票价 ${formatCny(rule.ticket_price_cny)}（模拟）` : ''}</p>
+        </details>
         <div className="activity-flags">{flags}</div>
         <p className="activity-note">
           交通{' '}
@@ -154,12 +152,11 @@ export function RouteSpine({ trip, candidatePlan, candidateLabel }: Props) {
   const sortedDates = [...dates].filter(Boolean).sort()
 
   return (
-    <section className="spine" aria-label="任务脊柱">
+    <section className="spine" aria-label="已保存行程时间表">
       <div className="section-head">
         <div>
-          <p className="section-kicker">Mission Spine</p>
           <h2 className="section-title">
-            任务脊柱 <Badge tone="neutral">V{trip.current_version}</Badge>
+            已保存行程 <Badge tone="neutral">V{trip.current_version}</Badge>
           </h2>
         </div>
         <div className="section-head-right">
@@ -168,10 +165,10 @@ export function RouteSpine({ trip, candidatePlan, candidateLabel }: Props) {
               <Badge tone={plan.activities.some(a=>a.poi_id.startsWith('amap:'))?'neutral':'sim'}>{plan.activities.some(a=>a.poi_id.startsWith('amap:'))?'地图地点':'模拟'}</Badge> 来源单独标注
             </span>
             <span className="legend-item">
-              <Badge tone="unknown">未知</Badge> 不当作通过
+              <Badge tone="unknown">待核实</Badge> 出发前再确认
             </span>
             <span className="legend-item">
-              <Badge tone="warn">信号</Badge> 异常事件
+              <Badge tone="warn">变动</Badge> 查看受影响安排
             </span>
           </div>
         </div>
@@ -210,7 +207,7 @@ export function RouteSpine({ trip, candidatePlan, candidateLabel }: Props) {
         return (
           <article className="day" key={date}>
             <div className="day-head">
-              <span className="day-label">Day {String(dayIndex + 1).padStart(2, '0')}</span>
+              <span className="day-label">第 {dayIndex + 1} 天</span>
               <span className="day-date">{date}</span>
               <span className="day-rule" />
             </div>
@@ -224,23 +221,19 @@ export function RouteSpine({ trip, candidatePlan, candidateLabel }: Props) {
                       <div className="signal-card" data-testid="event-row">
                         <div className="signal-head">
                           <span className="signal-kind">
-                            {item.event.kind === 'train_delay' ? 'SIGNAL · 晚点' : 'SIGNAL · 闭馆'}
+                            {item.event.kind === 'train_delay' ? '交通延误' : '地点关闭'}
                           </span>
                           <span className="signal-title">
-                            {item.event.event_id} · {eventDetail(item.event)}
+                            {eventDetail(item.event)}
                           </span>
-                          <Badge tone="warn">{item.event.active ? 'active' : '已解除'}</Badge>
+                          <Badge tone="warn">{item.event.active ? '仍有影响' : '已解除'}</Badge>
                           <Badge tone={tone}>
                             {item.event.verification_status === 'verified' ? item.event.source === 'simulation' ? '模拟已核实' : '有核实记录' : '未核实'}
                           </Badge>
                         </div>
-                        <p className="signal-detail">
-                          来源 {item.event.source} · {item.event.evidence_ref}
-                        </p>
-                        <div className="signal-meta">
-                          <span>revision {item.event.revision}</span>
-                          <span>B 事件修订 #{trip.event_revision}</span>
-                        </div>
+                        <details className="signal-detail"><summary>查看变动依据</summary>
+                          <p>{item.event.event_id} · {item.event.evidence_ref} · 修订 {item.event.revision}</p>
+                        </details>
                       </div>
                     </li>
                   )
@@ -266,7 +259,7 @@ export function RouteSpine({ trip, candidatePlan, candidateLabel }: Props) {
         <div>
           {[...diff.removedIds].map((id) => (
             <div className="ghost-row" key={`removed-${id}`}>
-              <Icon name="close" size={13} /> 候选将移除：{id} · {poiName(plan.activities.find((a) => a.id === id)?.poi_id ?? '')}
+              <Icon name="close" size={13} /> 调整方案将移除 {poiName(plan.activities.find((a) => a.id === id)?.poi_id ?? '')}
             </div>
           ))}
         </div>

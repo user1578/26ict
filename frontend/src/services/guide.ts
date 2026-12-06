@@ -14,7 +14,8 @@ export function routeText(route: SelectedRoute | null | undefined): string {
 }
 
 export function statusText(candidate: Recommendation): string {
-  return candidate.feasibility === 'infeasible' ? '需要调整' : candidate.validation.overall === 'PASS' ? '可以确认' : '待核实'
+  return candidate.feasibility === 'infeasible' || candidate.validation.overall === 'FAIL'
+    ? '需要调整' : candidate.validation.overall === 'PASS' ? '可以确认' : '待核实'
 }
 
 export function mapLink(place: Place): string | undefined {
