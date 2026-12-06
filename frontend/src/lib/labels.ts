@@ -13,6 +13,9 @@ const checkLabels: Record<string, string> = {
   financial_state_check: '资金状态',
   locked_evidence_check: '锁定证据',
   booking_state_check: '预约状态',
+  recommendation_risk: '行程风险',
+  recommendation_data: '路线与费用资料',
+  recommendation_weather: '天气待核实事项',
 }
 
 export function checkLabel(name: string): string {

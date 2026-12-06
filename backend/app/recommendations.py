@@ -16,6 +16,8 @@ from .travel_schemas import Contract, TravelPlan, TripConstraints
 from .travel_validation import validate_snapshot
 
 TZ = timezone(timedelta(hours=8))
+MAX_TRIP_DAYS = 30
+LONG_ROUTE_LOOKUPS = 160
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Clock = Annotated[str, StringConstraints(pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')]
 PROFILES = [('balanced', '均衡路线', '平衡交通时间、步行、已知费用与天气风险'),
@@ -50,8 +52,8 @@ class RecommendationInput(Contract):
             raise ValueError('出行方式不得重复')
         if (self.lodging_poi_id is None) != (self.lodging_name is None):
             raise ValueError('住宿选择必须同时提供地点ID与名称')
-        if not 0 <= (self.end_date-self.start_date).days < 7:
-            raise ValueError('旅行须为1至7日，结束不早于开始日期')
+        if not 0 <= (self.end_date - self.start_date).days < MAX_TRIP_DAYS:
+            raise ValueError(f'请选择1至{MAX_TRIP_DAYS}天，返回日期不能早于出发日期')
         if self.start_date == self.end_date and self.arrival_time >= self.return_time:
             raise ValueError('当天抵达时间必须早于到达返程站的截止时间')
         return self
@@ -70,13 +72,18 @@ class RecommendationEngine:
         self.amap, self.weather, self.rules = amap, weather, rules
         self.route_cache = {}
         self.weather_cache = {}
+        self.route_limit = None
+        self.route_lookups = 0
 
     def route(self, origin, destination, body, departure_at=None):
         if not origin or not destination or not origin.location or not destination.location:
             return None
         departure_at=departure_at or stamp(body.start_date,body.arrival_time)
-        key = (origin.poi_id, destination.poi_id, departure_at.isoformat())
+        key = (body.city, tuple(body.allowed_modes), origin.location.amap_value(), destination.location.amap_value(), departure_at.isoformat())
         if key not in self.route_cache:
+            if self.route_limit is not None and self.route_lookups + len(body.allowed_modes) > self.route_limit:
+                return None
+            self.route_lookups += len(body.allowed_modes)
             self.route_cache[key] = self.amap.get_route_options(RouteRequest(origin=origin.location,
                 destination=destination.location, city=body.city, modes=body.allowed_modes, departure_at=departure_at))
         return self.route_cache[key]
@@ -84,7 +91,7 @@ class RecommendationEngine:
     def weather_on(self, day, place):
         if not place or not place.location:
             return None
-        key = (day, place.poi_id)
+        key = (day, f'{place.location.latitude:.2f}', f'{place.location.longitude:.2f}')
         if key not in self.weather_cache:
             self.weather_cache[key] = self.weather.get_weather_risk(WeatherRequest(
                 location=place.location, coordinate_system='GCJ-02', on_date=day, activity_type='outdoor'))
@@ -128,15 +135,32 @@ class RecommendationEngine:
         activities=[]
         previous=arrival
         per_day=1 if profile=='less_walking' else 2
+        long_trip = len(days) > 7
+        first = stamp(days[0], body.arrival_time)
+        deadline = stamp(days[-1], body.return_time)
+        day_slots = {}
+        for day in days:
+            morning = max(stamp(day, '09:00'), first)
+            end = min(stamp(day, '18:00'), deadline)
+            afternoon = max(stamp(day, '14:00'), morning + timedelta(hours=3))
+            day_slots[day] = [slot for slot in (morning, afternoon) if slot + timedelta(minutes=90) <= end][:per_day]
+        visitable = [day for day, slots in day_slots.items() if slots]
+        if long_trip and 0 < len(available) < len(visitable):
+            count = len(available)
+            visitable = [visitable[round(index * (len(visitable)-1) / max(1, count-1))] for index in range(count)]
+        visit_order = {day: idx for idx, day in enumerate(visitable)}
         for day_index,day in enumerate(days):
             if day_index and lodging:
                 previous=lodging
-            for slot in range(per_day):
+            slots = day_slots[day] if day in visit_order else []
+            if long_trip and slots and len(available) <= len(visitable) - visit_order[day]:
+                slots = slots[:1]
+            for slot, start in enumerate(slots):
                 ranked=sorted(available,key=lambda p:(p.indoor is not True if profile=='weather' else False,
                                                      self.distance_order(previous,p),p.poi_id))
                 # Bound real provider requests. Try nearby alternatives before retaining an unknown/conflict.
                 options=[]
-                for place in ranked[:3]:
+                for place in ranked[:0 if long_trip else 3]:
                     departure=(datetime.fromisoformat(activities[-1]['end_at']) if activities and datetime.fromisoformat(activities[-1]['end_at']).date()==day else stamp(day,body.arrival_time if day_index==0 else '08:30'))
                     route=self.choose(self.route(previous,place,body,departure),profile,body)
                     if route:
@@ -148,7 +172,6 @@ class RecommendationEngine:
                 if not place:
                     break
                 available.remove(place)
-                start=stamp(day,body.arrival_time if day_index==0 else '09:00')+timedelta(hours=slot*5)
                 activities.append({'id':f'd{day_index+1}-visit{slot+1}','poi_id':place.poi_id,
                     'start_at':start.isoformat(),'end_at':(start+timedelta(minutes=90)).isoformat(),
                     'transport_minutes_from_previous':None,'walking_minutes_from_previous':None,
@@ -164,36 +187,43 @@ class RecommendationEngine:
 
     @staticmethod
     def route_conflict(response, body):
-        known=[r for result in response.results for r in (result.data or [])
-               if result.mode in body.allowed_modes and result.status=='PASS'] if response else []
+        if not response or any(result.status != 'PASS' for result in response.results if result.mode in body.allowed_modes):
+            return False
+        known=[r for result in response.results for r in (result.data or []) if result.mode in body.allowed_modes]
         return bool(known) and body.max_walking_minutes_per_leg is not None and all(
             r.walking_seconds is not None and ceil(r.walking_seconds/60)>body.max_walking_minutes_per_leg for r in known)
 
-    def recommend(self, body, trip=None):
+    def recommend(self, body, trip=None, *, route_limit=None, local_segment=False, requires_return=True):
         # A fresh engine is used for each request; maps and rules aren't persisted as trusted facts.
         self.route_cache.clear()
         self.weather_cache.clear()
-        searches = [self.amap.search_places(SearchPlacesRequest(city=body.city, keywords=body.keywords, limit=12)),
-                    self.amap.search_places(SearchPlacesRequest(city=body.city, keywords='博物馆', limit=8))]
+        days = [body.start_date+timedelta(days=i) for i in range((body.end_date-body.start_date).days+1)]
+        long_trip = len(days) > 7
+        self.route_limit = route_limit if route_limit is not None else LONG_ROUTE_LOOKUPS if long_trip else None
+        self.route_lookups = 0
+        terms = dict.fromkeys((body.keywords, '博物馆'))
+        searches = [self.amap.search_places(SearchPlacesRequest(city=body.city, keywords=term,
+                    limit=25 if long_trip else (12 if index == 0 else 8))) for index, term in enumerate(terms)]
         places = {}
         for result in searches:
             for place in result.data or []:
                 if place.location:
                     places[place.poi_id] = place
         stations = []
-        for query in (body.arrival_station, body.return_station):
-            result = self.amap.search_places(SearchPlacesRequest(city=body.city, keywords=query, limit=3))
+        for index, query in enumerate((body.arrival_station, body.return_station) if requires_return else (body.arrival_station,)):
+            result = searches[-1] if index == 1 and query == body.arrival_station else self.amap.search_places(
+                SearchPlacesRequest(city=body.city, keywords=query, limit=3))
             searches.append(result)
             stations.append((result.data or [None])[0])
-        arrival, returning = stations
+        arrival = stations[0]
+        returning = stations[1] if requires_return else None
         lodging=None
         if body.lodging_poi_id and body.lodging_name:
             stay=self.amap.search_places(SearchPlacesRequest(city=body.city,keywords=body.lodging_name,limit=10))
             lodging=next((p for p in stay.data or [] if p.poi_id==body.lodging_poi_id and p.location),None)
-        pool = list(places.values())[:18]
+        pool = list(places.values())[:50 if long_trip else 18]
         if lodging:
             places[lodging.poi_id]=lodging
-        days = [body.start_date+timedelta(days=i) for i in range((body.end_date-body.start_date).days+1)]
         candidates = []
         for index, (profile, label, reason) in enumerate(PROFILES):
             if trip:
@@ -271,13 +301,15 @@ class RecommendationEngine:
                 f'{body.origin_city}至{body.city}的长途交通及住宿需自行核实；第一天从目的地抵达点约定时间开始。',
                 '室内属性来自地点分类推断，尚未核实；未取得真实预约或付款凭证。']
             legs, day_views = [], []
-            known = Decimal(0)
+            known_transport = Decimal(0)
+            known_tickets = Decimal(0)
             incomplete_cost = body.other_costs_cny is None
             uncertain = False
             dangerous = False
             last = None
             walking_total = duration_total = 0
             weather_penalty = 0
+            weather_pending = False
             if body.lodging_poi_id and not lodging:
                 uncertain=True
                 unverified.append('所选住宿地点未能重新取得，住宿往返路线未知。')
@@ -291,7 +323,7 @@ class RecommendationEngine:
                 duration = end-start
                 origin = places.get(last['poi_id']) if last else arrival
                 departure=datetime.fromisoformat(last['end_at']) if last else stamp(body.start_date,body.arrival_time)
-                if last and departure.astimezone(TZ).date()!=start.astimezone(TZ).date():
+                if departure.astimezone(TZ).date()!=start.astimezone(TZ).date():
                     departure=stamp(start.astimezone(TZ).date(),'08:30')
                 response = self.route(origin, place, body, departure)
                 selected = self.choose(response, profile, body)
@@ -328,7 +360,7 @@ class RecommendationEngine:
                     if selected['cost_cny'] is None:
                         incomplete_cost = True
                     else:
-                        known += Decimal(selected['cost_cny'])*body.party_size
+                        known_transport += Decimal(selected['cost_cny'])*body.party_size
                 else:
                     uncertain = True
                     if self.route_conflict(response,body):
@@ -357,37 +389,41 @@ class RecommendationEngine:
                     activity['booking_status']='unknown'
                     incomplete_cost=True
                 if not is_stay and rule.data and rule.data.ticket_price_cny is not None:
-                    known += rule.data.ticket_price_cny*body.party_size
+                    known_tickets += rule.data.ticket_price_cny*body.party_size
                 else:
                     incomplete_cost = True
-                forecast = self.weather_on(start.date(), place)
+                day = start.astimezone(TZ).date()
+                forecast = self.weather_on(day, place)
                 risk = forecast.data.risk_check if forecast and forecast.data else 'UNKNOWN'
                 if risk=='UNKNOWN':
-                    uncertain = True
+                    weather_pending = True
                 elif risk=='FAIL':
                     weather_penalty += 0 if place and place.indoor is True else 30
                     # Even inferred indoor places require an honest property caveat, not an outdoor safety claim.
                     if not place or place.indoor is not True:
                         dangerous = True
                     elif forecast.evidence.data_type == 'real':
-                        uncertain = True
-                day_views.append({'date':start.date().isoformat(), 'activity_id':activity['id'],
+                        weather_pending = True
+                day_views.append({'date':day.isoformat(), 'activity_id':activity['id'],
                     'place':json_value(place) if place else None, 'rules':json_value(rule),
                     'weather':json_value(forecast) if forecast else None,
                     'indoor_inferred':place.indoor if place else None,'kind':'lodging' if is_stay else 'visit'})
-                if end.time() > time(18):
+                if not is_stay and end > stamp(day, '18:00'):
                     dangerous = True
-                    unverified.append(activity['id']+'超出每日18:00游览窗口')
+                    unverified.append((place.name if place else '有一项游览') + '超出每日18:00游览窗口')
                 last = activity
             arrival_at = None
-            if last:
-                response = self.route(places.get(last['poi_id']), returning, body, datetime.fromisoformat(last['end_at']))
+            if last and requires_return:
+                departure = datetime.fromisoformat(last['end_at'])
+                early = departure.astimezone(TZ).date() < body.end_date
+                response = None if (long_trip or local_segment) and early else self.route(places.get(last['poi_id']), returning, body, departure)
                 selected = self.choose(response, profile, body)
                 legs.append({'from_name':places[last['poi_id']].name if last['poi_id'] in places else last['poi_id'],
                     'to_name':returning.name if returning else body.return_station, 'activity_id':None,
-                    'selected':selected,'options':json_value(response) if response else None,'date':body.end_date.isoformat()})
+                    'selected':selected,'options':json_value(response) if response else None,'date':body.end_date.isoformat(),
+                    'departure_at':departure.isoformat() if selected else None})
                 if selected:
-                    arrival_at = datetime.fromisoformat(last['end_at'])+timedelta(minutes=selected['duration_minutes'])
+                    arrival_at = departure+timedelta(minutes=selected['duration_minutes'])
                     walking_total += selected['walking_minutes'] or 0
                     duration_total += selected['duration_minutes']
                     if selected['walking_minutes'] is None:
@@ -397,14 +433,14 @@ class RecommendationEngine:
                     if selected['cost_cny'] is None:
                         incomplete_cost = True
                     else:
-                        known += Decimal(selected['cost_cny'])*body.party_size
+                        known_transport += Decimal(selected['cost_cny'])*body.party_size
                 else:
                     uncertain = True
                     dangerous=dangerous or self.route_conflict(response,body)
                     if self.route_conflict(response,body):
                         unverified.append('到达返程站的末段路线超过所选步行限制。')
             plan['arrival_at_return_station'] = arrival_at.isoformat() if arrival_at else None
-            known += body.other_costs_cny or Decimal(0)
+            known = known_transport + known_tickets + (body.other_costs_cny or Decimal(0))
             # Replace only this engine's tagged planned estimate. External ledgers are preserved.
             marker='rules-v1:aggregate-estimate'
             preserved=[c for c in plan['charges'] if not (c['status']=='planned'
@@ -425,19 +461,29 @@ class RecommendationEngine:
             known+=sum((Decimal(c['amount_cny']) for c in preserved),Decimal(0))
             known-=sum((Decimal(r['amount_cny']) for r in plan['refunds'] if r['status']=='received'),Decimal(0))
             constraints = trip.constraints if trip else TripConstraints(budget_cny=body.budget_cny,
-                max_walking_minutes_per_leg=body.max_walking_minutes_per_leg, return_deadline=stamp(body.end_date,body.return_time))
+                max_walking_minutes_per_leg=body.max_walking_minutes_per_leg,
+                return_deadline=stamp(body.end_date,body.return_time) if requires_return else None)
             if not activities:
                 # Empty provider search is a genuine failure, never a seeded Wuhan itinerary.
                 continue
             typed = TravelPlan.model_validate(plan)
             validation = validate_snapshot(typed,constraints,trip.events if trip else [],trip.locked_activity_ids if trip else [],
                 trip.current_plan.plan if trip else None)
-            covered = {datetime.fromisoformat(a['start_at']).date() for a in activities}
+            covered = {date.fromisoformat(detail['date']) for detail in day_views if detail['kind'] == 'visit'}
+            calendar = []
+            for day in days:
+                day_forecasts = [detail['weather'] for detail in day_views if detail['date'] == day.isoformat() and detail['kind'] == 'visit']
+                fallback = self.weather_on(day, arrival or (pool[0] if pool else None)) if not day_forecasts else None
+                forecast = (next((item for item in day_forecasts if item and item.get('data')), None)
+                            or next((item for item in day_forecasts if item), None) or (json_value(fallback) if fallback else None))
+                calendar.append({'date': day.isoformat(), 'kind': 'visit' if day in covered else 'flexible', 'weather': forecast})
             if covered != set(days):
                 uncertain = True
                 unverified.append('缺少部分日期的候选地点；不以重复景点填充完整行程')
             validation.checks += [Check(name='recommendation_data',status=Status.UNKNOWN if uncertain or incomplete_cost else Status.PASS,
-                detail='部分路线、天气、费用或日期覆盖未知' if uncertain or incomplete_cost else '查询数据完整；费用为计划估算'),
+                detail='部分路线、费用或日期仍待核实' if uncertain or incomplete_cost else '查询数据齐全，费用为计划估算'),
+                Check(name='recommendation_weather', status=Status.UNKNOWN if weather_pending else Status.PASS,
+                    detail='部分活动日期的天气待核实，临近出发时再查看' if weather_pending else '已核对已安排活动的预报'),
                 Check(name='recommendation_risk',status=Status.FAIL if dangerous else Status.PASS,
                 detail='存在天气、步行或每日时间窗口冲突' if dangerous else '已知首段、末段和每日窗口未发现冲突')]
             statuses={c.status for c in validation.checks}
@@ -447,7 +493,8 @@ class RecommendationEngine:
             score = round(walking_total*.7+duration_total*.2+float(known)*.03+weather_penalty,2)
             candidates.append({'profile':profile,'label':label,'reason':reason+('；延误后减少一项未预约游览以减少步行' if trip and index==1 else '；延误时将受影响游览缩短至最多60分钟，增加缓冲' if trip and index==2 else ''),'score':score,
                 'ranking_note':'有限候选排序，非全局最优；先比较硬约束与证据，再比较步行×0.7+交通×0.2+已知费用×0.03+户外天气风险每处30分',
-                'plan':json_value(typed),'days':day_views,'legs':legs,'known_cost_cny':format(known,'.2f'),
+                'plan':json_value(typed),'days':day_views,'calendar':calendar,'legs':legs,'known_cost_cny':format(known,'.2f'),
+                'known_transport_cny':format(known_transport,'.2f'), 'known_tickets_cny':format(known_tickets,'.2f'),
                 'cost_complete':not incomplete_cost,'remaining_cny':format(body.budget_cny-known,'.2f'),
                 'available_balance_cny':None if incomplete_cost else format(body.budget_cny-known,'.2f'),
                 'paid_cny':format(sum((Decimal(c['amount_cny']) for c in plan['charges'] if c['status']=='paid'),Decimal(0)),'.2f'),

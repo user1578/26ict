@@ -31,14 +31,26 @@ export interface NearbyGuide {
   availability: 'unknown'; price_cny: null; rating: null; note: string
 }
 
+const nearbyCache = new Map<string, { until: number; result: Promise<NearbyGuide> }>()
+
 export async function findNearby(input: PlanningInput, candidate: Recommendation, day: string,
-  hotelKeyword: string, foodKeyword: string): Promise<NearbyGuide> {
+  hotelKeyword: string, foodKeyword: string, refresh = false): Promise<NearbyGuide> {
   const visits = candidate.days.filter(d => d.date === day && d.kind !== 'lodging' && d.place?.location).map(d => d.place!)
   const nextDay = candidate.days.find(d => d.date > day && d.kind !== 'lodging' && d.place?.location)
-  const response = await fetch('/api/guide/nearby', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ city: input.city, on_date: day, visits, next_day_first: nextDay?.place ?? null, next_day_date: nextDay?.date ?? null,
-      hotel_keyword: hotelKeyword, food_keyword: foodKeyword, allowed_modes: input.allowed_modes ?? ['transit', 'walking'],
-      max_walking_minutes_per_leg: input.max_walking_minutes_per_leg }) })
-  if (!response.ok) throw new Error('附近住宿与美食查询未完成，请稍后重试。')
-  return response.json() as Promise<NearbyGuide>
+  const body = JSON.stringify({ city: input.city, on_date: day, visits, next_day_first: nextDay?.place ?? null, next_day_date: nextDay?.date ?? null,
+    hotel_keyword: hotelKeyword, food_keyword: foodKeyword, allowed_modes: input.allowed_modes ?? ['transit', 'walking'],
+    max_walking_minutes_per_leg: input.max_walking_minutes_per_leg })
+  const cached = nearbyCache.get(body)
+  if (!refresh && cached && cached.until > Date.now()) return cached.result
+  if (nearbyCache.size >= 24) nearbyCache.delete(nearbyCache.keys().next().value!)
+  const result = fetch('/api/guide/nearby', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).then(async response => {
+    if (!response.ok) throw new Error('附近住宿与美食查询未完成，请稍后重试。')
+    return response.json() as Promise<NearbyGuide>
+  })
+  nearbyCache.set(body, { until: Date.now() + 180_000, result })
+  try { return await result }
+  catch (error) {
+    if (nearbyCache.get(body)?.result === result) nearbyCache.delete(body)
+    throw error
+  }
 }

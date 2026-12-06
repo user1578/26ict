@@ -16,6 +16,10 @@ from .provider_http import ProviderFailure, ProviderHTTP, unknown
 BASE = "https://restapi.amap.com/v3"
 AREA_TYPES = {'190103', '190104', '190105', '190106', '190107'}
 AREA_LEVELS = {'直辖市', '市', '区县', '乡镇', '街道'}
+PROVINCE_SHORT_NAMES = frozenset(
+    '北京 天津 河北 山西 内蒙古 辽宁 吉林 黑龙江 上海 江苏 浙江 安徽 福建 江西 山东 河南 '
+    '湖北 湖南 广东 广西 海南 重庆 四川 贵州 云南 西藏 陕西 甘肃 青海 宁夏 新疆 香港 澳门 台湾'.split()
+)
 
 
 def integer(value) -> int:
@@ -50,18 +54,22 @@ def place_suggestion(row: dict, geocode: bool) -> PlaceSuggestion | None:
         if geocode:
             city = optional_text(row.get('city')) or optional_text(row.get('province'))
             level = optional_text(row.get('level'))
-            is_area = level in AREA_LEVELS
+            municipal_area = bool(city and city.endswith(('市', '特别行政区')))
+            region = level in {'省', '自治区'} and not municipal_area
+            is_area = level in AREA_LEVELS or (level == '省' and municipal_area)
             name = {'区县': district, '市': city, '直辖市': city}.get(level) or optional_text(row.get('formatted_address'))
             planning_city = district if level == '区县' and district else city
         else:
             name = optional_text(row.get('name'))
-            is_area = optional_text(row.get('typecode')) in AREA_TYPES
-            planning_city = name if is_area else city_from_district(district or '')
+            type_code = optional_text(row.get('typecode'))
+            region = type_code == '190102'
+            is_area = type_code in AREA_TYPES
+            planning_city = name if is_area or region else city_from_district(district or '')
         if not name or not planning_city:
             return None
         return PlaceSuggestion(name=name, district=district, address=address, planning_city=planning_city,
                                location=Coordinates(longitude=longitude, latitude=latitude),
-                               kind='area' if is_area else 'place')
+                               kind='region' if region else 'area' if is_area else 'place')
     except (AttributeError, TypeError, ValueError, InvalidOperation, ValidationError):
         # AMap returns empty arrays for some values. One incomplete row must not hide valid matches.
         return None
@@ -119,6 +127,25 @@ class AmapAdapter:
     def suggest_places(self, query: str) -> ToolResult[list[PlaceSuggestion]]:
         path = '/assistant/inputtips'
         try:
+            if query in PROVINCE_SHORT_NAMES or query.endswith(('省', '自治区', '特别行政区')):
+                path = '/config/district'
+                districts = self._get(path, {'keywords': query, 'subdistrict': 0, 'extensions': 'base'}).get('districts')
+                if not isinstance(districts, list):
+                    raise ValueError('invalid districts')
+                areas = []
+                for row in districts:
+                    if not isinstance(row, dict) or row.get('level') != 'province':
+                        continue
+                    name = optional_text(row.get('name'))
+                    if name and name.startswith(query):
+                        area = place_suggestion({'province': name, 'formatted_address': name, 'level': '省',
+                                                 'location': row.get('center')}, geocode=True)
+                        if area:
+                            areas.append(area)
+                if areas:
+                    return ToolResult(status='PASS', code='ok', message='行政区坐标来自高德地图',
+                                      evidence=self.http.evidence('amap', BASE + path), data=areas[:8])
+                path = '/assistant/inputtips'
             rows = self._get(path, {'keywords': query, 'datatype': 'all'}).get('tips')
             if not isinstance(rows, list):
                 raise ValueError('invalid tips')

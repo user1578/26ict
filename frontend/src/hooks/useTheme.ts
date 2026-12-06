@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 export type Theme = 'dark' | 'light'
 
-const KEY = 'tg-theme'
+const KEY = 'tg-theme-v2'
 
 function readTheme(): Theme {
   try {
@@ -11,11 +11,12 @@ function readTheme(): Theme {
   } catch {
     // 隐私模式下忽略
   }
-  return 'dark'
+  return 'light'
 }
 
 function applyTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#faf8f2' : '#19221c')
   try {
     localStorage.setItem(KEY, theme)
   } catch {

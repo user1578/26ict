@@ -22,7 +22,7 @@ export function SiteLink({ page, mode, tripId, onNavigate, children, className, 
 export function SiteHeader({ page, mode, theme, guideId, onNavigate, onToggleTheme }: {
   page: Page; mode: ApiMode; theme: string; guideId: string | null; onNavigate: Navigate; onToggleTheme: () => void
 }) {
-  return <header className={`site-header${page === 'home' ? ' over-image' : ''}`}>
+  return <header className="site-header">
     <div className="site-header-inner">
       <SiteLink className="brand" page="home" mode={mode} onNavigate={onNavigate}>
         <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="14" /><path d="m20.8 10.2-3.2 7.5-7 4.1 3.3-7.7 6.9-3.9Z" /><path d="m14 14.3 3.5 3.4" /></svg>

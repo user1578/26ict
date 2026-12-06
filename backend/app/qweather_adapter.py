@@ -15,6 +15,8 @@ from .schemas import Status
 from .travel_schemas import require_timezone
 
 CHINA_TIME = timezone(timedelta(hours=8))
+FORECAST_DAYS = 7
+MAX_FORECAST_GRIDS = 24
 HOST_PATTERN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+qweatherapi\.com", re.ASCII)
 # v1 codes are not contiguous. New codes remain UNKNOWN until explicitly supported.
 # https://dev.qweather.com/en/docs/api/weather/weather-conditions/
@@ -42,12 +44,28 @@ def timestamp(value):
 class QWeatherAdapter:
     def __init__(self, http: ProviderHTTP):
         self.http = http
+        self.forecasts = {}
+
+    def _forecast(self, source_ref, key):
+        if source_ref not in self.forecasts:
+            if len(self.forecasts) >= MAX_FORECAST_GRIDS:
+                raise ProviderFailure('forecast_lookup_limit', '部分地点的天气请出发前再查')
+            try:
+                result = self.http.get(source_ref, params={'days': FORECAST_DAYS, 'localTime': 'true', 'lang': 'zh'},
+                                       headers={'X-QW-Api-Key': key})
+                self.forecasts[source_ref] = (result, utc_now())
+            except ProviderFailure as failure:
+                self.forecasts[source_ref] = failure
+        forecast = self.forecasts[source_ref]
+        if isinstance(forecast, ProviderFailure):
+            raise forecast
+        return forecast
 
     def get_weather_risk(self, body: WeatherRequest):
         source_ref = None
         try:
             today = utc_now().astimezone(CHINA_TIME).date()
-            if not 0 <= (body.on_date - today).days < 7:
+            if not 0 <= (body.on_date - today).days < FORECAST_DAYS:
                 raise ProviderFailure("forecast_out_of_range", "当前工具仅支持中国时区今天起7日内预报，不补造远期或历史天气")
             key = os.getenv("QWEATHER_API_KEY", "").strip()
             host = os.getenv("QWEATHER_API_HOST", "").strip().lower()
@@ -62,8 +80,7 @@ class QWeatherAdapter:
                 raise ProviderFailure("invalid_configuration", "QWEATHER_API_HOST须为控制台提供的*.qweatherapi.com域名，不含协议或路径")
             location = mainland_gcj02(body.location) if body.coordinate_system == "WGS84" else body.location
             source_ref = f"https://{host}/weather/v1/daily/{location.latitude:.2f}/{location.longitude:.2f}"
-            result = self.http.get(source_ref, params={"days": 7, "localTime": "true", "lang": "zh"},
-                                   headers={"X-QW-Api-Key": key})
+            result, fetched_at = self._forecast(source_ref, key)
             days = result["days"]
             if not isinstance(days, list):
                 raise ValueError("invalid days")
@@ -112,8 +129,9 @@ class QWeatherAdapter:
             data = WeatherData(on_date=body.on_date, forecast_start_at=start, forecast_end_at=end,
                                temperature_max_c=high, temperature_min_c=low, precipitation_mm=precip,
                                max_wind_speed_mps=wind, conditions=texts, risk_check=risk, risk_factors=factors)
+            evidence = self.http.evidence("qweather", source_ref, attributions=attributions)
             return ToolResult(status="PASS", code="ok", message="已取得逐日预报；活动风险为本地阈值推导",
-                              evidence=self.http.evidence("qweather", source_ref, attributions=attributions), data=data)
+                              evidence=evidence.model_copy(update={'fetched_at': fetched_at}), data=data)
         except ProviderFailure as failure:
             return unknown("qweather", source_ref, failure)
         except (KeyError, ValueError, TypeError, AttributeError, OverflowError, ValidationError):

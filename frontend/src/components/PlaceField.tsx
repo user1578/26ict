@@ -2,10 +2,11 @@ import { useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { endpoint, popularPlaces, searchPlaces, type Endpoint, type MapPlace } from '../services/placeSearch.ts'
 import { Icon } from './ui.tsx'
 
-export function PlaceField({ label, placeholder, value, testId, disabled, remoteEnabled, onChange }: {
+export function PlaceField({ label, placeholder, value, testId, disabled, remoteEnabled, onChange, onFocus }: {
   label: string; placeholder: string; value: Endpoint; testId: string; disabled: boolean
   remoteEnabled: boolean
   onChange: (value: Endpoint) => void
+  onFocus?: () => void
 }) {
   const id = useId()
   const [focused, setFocused] = useState(false)
@@ -66,8 +67,13 @@ export function PlaceField({ label, placeholder, value, testId, disabled, remote
       <input id={id} data-testid={testId} role="combobox" aria-autocomplete="list" aria-expanded={open}
         aria-controls={`${id}-choices`} aria-activedescendant={open && options[highlighted] ? `${id}-option-${highlighted}` : undefined}
         value={value.text} required maxLength={100} autoComplete="off" placeholder={placeholder} disabled={disabled}
-        onFocus={() => { setFocused(true); setExpanded(!value.place) }} onBlur={() => { setFocused(false); setHighlighted(-1) }}
-        onKeyDown={keyDown} onChange={event => { onChange(endpoint(event.target.value)); setExpanded(true); setHighlighted(-1) }} />
+        onFocus={() => { onFocus?.(); setFocused(true); setExpanded(!value.place) }} onBlur={() => { setFocused(false); setHighlighted(-1) }}
+        onKeyDown={keyDown} onChange={event => {
+          const next = endpoint(event.target.value)
+          onChange(next)
+          setExpanded(!next.place)
+          setHighlighted(-1)
+        }} />
     </div>
     <div className="place-popup" hidden={!open}>
       <ul role="listbox" id={`${id}-choices`} aria-label={`${label}搜索结果`}>

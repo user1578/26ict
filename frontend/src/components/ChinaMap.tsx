@@ -1,65 +1,60 @@
-import { useState } from 'react'
-import { flightArc, mapPoint, mapSize, mapSource } from '../lib/chinaMap.ts'
+import { destinationProfile } from '../lib/destinations.ts'
 import { popularPlaces, type Endpoint, type MapPlace } from '../services/placeSearch.ts'
+import type { FormStop } from '../services/journey.ts'
+import { MapViewport, type MapPin } from './MapViewport.tsx'
+import { TravelPhoto } from './TravelPhoto.tsx'
 import { Icon } from './ui.tsx'
 
-export function ChinaMap({ origin, destination, busy, onChoose }: {
-  origin: Endpoint; destination: Endpoint; busy: boolean
-  onChoose: (place: MapPlace, field: 'origin' | 'destination') => void
+export function ChinaMap({ origin, stops, roundTrip, busy, target, preview, setPreview, setTarget, onChoose, onAdd }: {
+  origin: Endpoint; stops: FormStop[]; roundTrip: boolean; busy: boolean; target: string
+  preview: MapPlace | null; setPreview: (place: MapPlace | null) => void; setTarget: (id: string) => void
+  onChoose: (place: MapPlace, id: string) => void
+  onAdd?: (place: MapPlace) => void
 }) {
-  const [target, setTarget] = useState<'origin' | 'destination'>('destination')
-  const [choosingEast, setChoosingEast] = useState(false)
-  const [mapUnavailable, setMapUnavailable] = useState(false)
-  const endpoints = [origin.place, destination.place].map(place => place ? mapPoint(place.location) : null)
-  const [start, end] = endpoints
-  const arc = start && end ? flightArc(start, end) : null
-  const mapUrl = `${import.meta.env.BASE_URL}images/maps/china-gs2016-2923.jpg`
-  const visiblePlaces = popularPlaces.filter(place => place.mapLabel && place.name !== origin.place?.name && place.name !== destination.place?.name)
-  const eastPlaces = visiblePlaces.filter(place => place.name === '上海' || place.name === '杭州')
-  const groupedEast = eastPlaces.length > 1
-  const [firstEast, secondEast] = eastPlaces.map(place => mapPoint(place.location))
+  const routePins: MapPin[] = [
+    ...(origin.place ? [{ id: 'origin', name: origin.place.name, location: origin.place.location, mark: '起' }] : []),
+    ...stops.flatMap((stop, index) => stop.endpoint.place ? [{ id: stop.id, name: stop.endpoint.place.name,
+      location: stop.endpoint.place.location, mark: String(index + 1) }] : []),
+    ...(roundTrip && origin.place && stops.every(stop => stop.endpoint.place) ? [{ id: 'return', name: origin.place.name, location: origin.place.location, mark: '返' }] : []),
+  ]
+  const gap = stops.findIndex(stop => !stop.endpoint.place)
+  const route = !origin.place ? [] : gap === -1 ? routePins : routePins.slice(0, gap + 1)
+  const quickCities = popularPlaces.filter(place => !routePins.some(pin => pin.name === place.name))
+  const pins: MapPin[] = [...routePins.filter(pin => pin.id !== 'return'),
+    ...quickCities.map(place => ({ id: `city-${place.name}`, name: place.name, location: place.location, regional: !place.mapLabel }))]
+  const previewPin = preview && (pins.find(pin => pin.name === preview.name
+    && pin.location.longitude === preview.location.longitude && pin.location.latitude === preview.location.latitude)
+    ?? { id: `preview-${preview.name}`, name: preview.name, location: preview.location })
+  if (previewPin && !pins.some(pin => pin.id === previewPin.id)) pins.unshift(previewPin)
+  const profile = preview ? destinationProfile(preview.planning_city) : null
 
-  function choose(place: MapPlace) {
-    setChoosingEast(false)
-    onChoose(place, target)
+  function pick(pin: MapPin) {
+    const place = pin.id === 'origin' ? origin.place : stops.find(stop => stop.id === pin.id)?.endpoint.place
+      ?? popularPlaces.find(city => `city-${city.name}` === pin.id)
+    if (place) setPreview(place)
   }
 
-  return <section className="china-map" aria-labelledby="map-title">
-    <div className="map-toolbar">
-      <h2 id="map-title">中国地图</h2>
-      <div className="map-target" aria-label="地图选点">
-        <button type="button" aria-pressed={target === 'origin'} disabled={busy} onClick={() => setTarget('origin')}>设为出发地</button>
-        <button type="button" aria-pressed={target === 'destination'} disabled={busy} onClick={() => setTarget('destination')}>设为目的地</button>
+  return <section className="china-map" aria-label="探索目的地">
+    <MapViewport pins={pins} route={route} onPick={pick} busy={busy} selected={previewPin?.id} focus={previewPin ?? undefined} label="中国地图" />
+    <div className="map-planned-places" aria-label="按顺序查看路线地点">
+      {routePins.map(pin => <button type="button" key={pin.id} disabled={busy} onClick={() => {
+        if (pin.id === 'return' && origin.place) { setPreview(origin.place); return }
+        setTarget(pin.id); pick(pin)
+      }}><span>{pin.mark}</span>{pin.name}</button>)}
+      {routePins.length > 1 && <p>连线表示旅行顺序。具体交通用时和费用在攻略中查看。</p>}
+    </div>
+    {preview && profile ? <article key={`${preview.name}:${preview.location.longitude}:${preview.location.latitude}`} className="map-preview" data-testid="map-place-preview">
+      <TravelPhoto photo={profile.banner} className="map-preview-photo" sizes="(max-width: 650px) 33vw, 230px" />
+      <div><h2>{preview.name}</h2><p>{preview.kind === 'region' ? '可继续放大，或搜索这个省区内的城市、区县和地点。' : profile.intro}</p>
+        {preview.address && <p className="activity-note">{preview.address}</p>}
+        <div className="map-preview-actions">
+          {preview.kind !== 'region' && <><button className="tour-button subtle-button" type="button" disabled={busy} onClick={() => onChoose(preview, target)}>
+            {target === 'origin' ? '设为出发地' : `设为第 ${Math.max(0, stops.findIndex(stop => stop.id === target)) + 1} 站`}
+          </button>
+            {onAdd && <button type="button" className="text-button" disabled={busy} onClick={() => onAdd(preview)}>加入下一站</button>}</>}
+          <button type="button" className="icon-btn" onClick={() => setPreview(null)} aria-label="关闭地点详情"><Icon name="close" /></button>
+        </div>
       </div>
-    </div>
-    <div className="map-sheet" data-testid="map-sheet">
-      {mapUnavailable ? <p role="status">底图加载失败，仍可使用地点搜索和行程规划。</p> : <>
-        <img src={mapUrl} width="1920" height="1357" alt="中国标准地图，附南海诸岛图" onError={() => setMapUnavailable(true)} />
-        <svg className="map-overlay" viewBox={`0 0 ${mapSize.width} ${mapSize.height}`} aria-hidden="true">
-          {arc && <g key={arc} data-testid="map-flight"><path className="flight-buffer" d={arc} /><path className="flight-arc" pathLength="1" d={arc} /></g>}
-          {start && <circle data-testid="map-origin" cx={start.x} cy={start.y} r={end && !arc ? 11 : 8} className="map-pin map-origin" />}
-          {end && <circle data-testid="map-destination" cx={end.x} cy={end.y} r={start && !arc ? 5 : 8} className="map-pin map-destination" />}
-        </svg>
-        {visiblePlaces.filter(place => !groupedEast || !eastPlaces.includes(place)).map(place => {
-          const { x, y } = mapPoint(place.location)
-          return <button key={place.name} type="button" className="map-city" disabled={busy} title={place.name}
-            aria-label={`将${place.name}设为${target === 'origin' ? '出发地' : '目的地'}`}
-            style={{ left: `${x / mapSize.width * 100}%`, top: `${y / mapSize.height * 100}%` }}
-            onClick={() => choose(place)}><span>{place.name}</span></button>
-        })}
-        {firstEast && secondEast && <button type="button" className="map-city map-city-group" disabled={busy} aria-expanded={choosingEast}
-          aria-label="选择上海或杭州" style={{ left: `${(firstEast.x + secondEast.x) / (2 * mapSize.width) * 100}%`, top: `${(firstEast.y + secondEast.y) / (2 * mapSize.height) * 100}%` }} onClick={() => setChoosingEast(previous => !previous)}>
-          <span>上海 / 杭州</span>
-        </button>}
-      </>}
-    </div>
-    {choosingEast && groupedEast && <div className="map-place-options" role="group" aria-label={`选择${target === 'origin' ? '出发地' : '目的地'}`}>
-      {eastPlaces.map(place => <button type="button" key={place.name} disabled={busy} onClick={() => choose(place)}>{place.name}</button>)}
-    </div>}
-    <div className="map-legend">
-      <div className="map-endpoints"><span><i />{origin.place?.name ?? '选择出发地'}</span><Icon name="arrow" /><span><i />{destination.place?.name ?? '选择目的地'}</span></div>
-      <p>{arc ? '连线仅示意两地位置，实际交通以攻略为准。' : '可在地图选点，也可搜索城市、区县或具体地点。'}</p>
-    </div>
-    <p className="map-credit"><a href={mapSource} target="_blank" rel="noreferrer">自然资源部标准地图</a> · GS(2016)2923号 · <a href={mapUrl} target="_blank" rel="noreferrer">查看完整底图</a></p>
+    </article> : <p className="map-instruction">点地图上的城市看详情。用滚轮或缩放按钮看近一些。</p>}
   </section>
 }

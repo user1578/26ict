@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ExplorePage, type TripFormValues } from './components/ExplorePage.tsx'
 import { GuidePage } from './components/GuidePage.tsx'
+import { JourneyPage } from './components/JourneyPage.tsx'
 import { HistoryDrawer } from './components/HistoryDrawer.tsx'
 import { HomePage } from './components/HomePage.tsx'
 import { SignalSheet } from './components/SignalSheet.tsx'
@@ -12,6 +13,7 @@ import { ApiError, describeApiError } from './services/apiError.ts'
 import { createApi, resolveApiMode } from './services/client.ts'
 import { registerPlaces } from './services/dataset.ts'
 import { endpoint, resolvePlace } from './services/placeSearch.ts'
+import { farePattern, formLegs, journeyDates, journeyPlace, MAX_TRAVEL_DAYS, recommendJourney, stopWithPlace, transferInput, type JourneyBundle, type JourneyInput } from './services/journey.ts'
 import { recommend, readPlanning, savePlanning, type PlanningBundle, type PlanningInput, type Recommendation, type Place } from './services/recommendations.ts'
 import { buildCandidatePlans, buildClosureEvent, buildCreateTripRequest, buildDelayEvent, buildDraftRequests, newId, nextEventId, type TripFormInput } from './services/planner.ts'
 import { addDays, formatDate } from './services/time.ts'
@@ -22,7 +24,8 @@ function initialForm(demo: boolean): TripFormValues {
   const destination = endpoint(demo ? '武汉' : '杭州')
   const station = destination.place?.station ?? destination.text
   return {
-    origin: endpoint('上海'), destination, arrivalStation: station, returnStation: station,
+    origin: endpoint('上海'), stops: [{ id: 'first', endpoint: destination, days: '2', arrivalPlace: station, departurePlace: station }],
+    roundTrip: false, transfers: {},
     startDate: addDays(today, 1), endDate: addDays(today, 2), arrivalTime: '09:00', returnTime: '17:00',
     keywords: '风景名胜', otherCosts: '', partySize: '3', budget: '1300', walkingLimit: '20',
     allowedModes: ['transit', 'walking'], stayTogether: true,
@@ -30,7 +33,6 @@ function initialForm(demo: boolean): TripFormValues {
 }
 
 const recoverable = new Set(['revision_conflict', 'draft_token_conflict', 'draft_stale', 'event_set_conflict'])
-const money = /^\d+(\.\d{1,2})?$/
 type RouteState = { page: Page; tripId: string | null }
 const readRoute = (): RouteState => ({ page: readPage(), tripId: readTripId() })
 
@@ -48,6 +50,7 @@ export default function App() {
   const [errorValidation, setErrorValidation] = useState<Validation | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [planning, setPlanning] = useState<PlanningBundle | null>(null)
+  const [journey, setJourney] = useState<JourneyBundle | null>(null)
   const [trip, setTrip] = useState<TripView | null>(null)
   const [drafts, setDrafts] = useState<DraftView[]>([])
   const [versions, setVersions] = useState<VersionView[]>([])
@@ -55,7 +58,7 @@ export default function App() {
   const [sheet, setSheet] = useState<'signal' | 'history' | null>(null)
   const [failedRestore, setFailedRestore] = useState<string | null>(null)
 
-  const guideId = mode === 'real' ? trip?.trip_id ?? (planning ? null : lastTripId()) : null
+  const guideId = mode === 'real' ? trip?.trip_id ?? (planning || journey ? null : lastTripId()) : null
   const restoring = mode === 'real' && route.page === 'guide' && !!route.tripId && route.tripId !== trip?.trip_id && route.tripId !== failedRestore
 
   function clearMessages() {
@@ -83,12 +86,7 @@ export default function App() {
   }
 
   function changeForm(patch: Partial<TripFormValues>) {
-    setForm(previous => {
-      const nextDestination = patch.destination
-      const changed = nextDestination && nextDestination.place?.name !== previous.destination.place?.name
-      const station = nextDestination?.place?.station ?? nextDestination?.place?.name ?? ''
-      return { ...previous, ...(changed ? { arrivalStation: station, returnStation: station } : {}), ...patch }
-    })
+    setForm(previous => ({ ...previous, ...patch }))
     setFormError(null)
   }
 
@@ -129,21 +127,34 @@ export default function App() {
     const budget = form.budget.trim()
     const otherCosts = form.otherCosts.trim()
     const walkingLimit = form.walkingLimit.trim() === '' ? null : Number(form.walkingLimit)
+    const multiple = form.stops.length > 1
+    const firstStop = form.stops[0]!
+    const calendar = journeyDates(form.startDate, form.stops)
+    const endDate = multiple ? calendar.end : form.endDate
     if (!form.allowedModes.length) { setFormError('请至少选择一种出行方式'); return }
-    if (!form.origin.text.trim() || !form.destination.text.trim()) { setFormError('请填写出发地和目的地。'); return }
-    if (!form.startDate || !form.endDate || form.endDate < form.startDate || form.endDate > addDays(form.startDate, 6)) {
-      setFormError('请选择连续 1 到 7 天，返回日期须晚于或等于出发日期。'); return
+    if (!form.origin.text.trim() || form.stops.some(stop => !stop.endpoint.text.trim())) { setFormError('请填写出发地和所有目的地。'); return }
+    if (!form.startDate || !endDate || endDate < form.startDate || endDate > addDays(form.startDate, MAX_TRAVEL_DAYS-1)) {
+      setFormError(`行程可选 1 到 ${MAX_TRAVEL_DAYS} 天，结束日期不能早于出发日期。`); return
     }
-    if (form.startDate === form.endDate && form.arrivalTime >= form.returnTime) {
+    if (!multiple && form.startDate === endDate && form.arrivalTime >= form.returnTime) {
       setFormError('当天抵达时间须早于返程到站时间。'); return
     }
     if (!Number.isInteger(partySize) || partySize < 1 || partySize > 10) { setFormError('同行人数可选 1 到 10 人。'); return }
-    if (!money.test(budget) || !/[1-9]/.test(budget)) { setFormError('预算须大于 0，最多两位小数。'); return }
-    if (otherCosts && !money.test(otherCosts)) { setFormError('其他费用须为非负金额，最多两位小数。'); return }
+    if (!farePattern.test(budget) || !/[1-9]/.test(budget)) { setFormError('预算须大于 0，最多两位小数。'); return }
+    if (otherCosts && !farePattern.test(otherCosts)) { setFormError('其他费用须为非负金额，最多两位小数。'); return }
     if (walkingLimit !== null && (!Number.isInteger(walkingLimit) || walkingLimit < 0 || walkingLimit > 240)) {
       setFormError('每段步行上限须在 0 到 240 分钟之间。'); return
     }
     if (!form.keywords.trim()) { setFormError('请在更多偏好里填写想逛的景点类型。'); return }
+    let transfers: JourneyInput['transfers'] = []
+    if (multiple) {
+      try {
+        transfers = transferInput(formLegs(form.startDate, form.stops, form.roundTrip, form.origin.text), form.transfers)
+      } catch (caught) {
+        setFormError(describeApiError(caught))
+        return
+      }
+    }
 
     clearMessages()
     setFormError(null)
@@ -151,32 +162,49 @@ export default function App() {
     const submittedRoute = routeRef.current
     try {
       if (mode === 'real') {
-        const [origin, destination] = await Promise.all([resolvePlace(form.origin, '出发地'), resolvePlace(form.destination, '目的地')])
-        const station = destination.station ?? destination.name
-        const query: PlanningInput = {
-          origin_city: origin.name, city: destination.planning_city,
-          arrival_station: form.arrivalStation.trim() || station, return_station: form.returnStation.trim() || station,
-          keywords: form.keywords.trim(), start_date: form.startDate, end_date: form.endDate, party_size: partySize,
-          budget_cny: budget, max_walking_minutes_per_leg: walkingLimit, arrival_time: form.arrivalTime,
-          return_time: form.returnTime, stay_together: form.stayTogether, other_costs_cny: otherCosts || null, allowed_modes: form.allowedModes,
+        const [origin, places] = await Promise.all([resolvePlace(form.origin, '出发地'),
+          Promise.all(form.stops.map((stop, index) => resolvePlace(stop.endpoint, `第 ${index + 1} 站`)))])
+        const stops = form.stops.map((stop, index) => {
+          const place = places[index]!
+          const anchor = place.station ?? place.name
+          return { ...stop, endpoint: { text: place.name, place }, arrivalPlace: stop.arrivalPlace.trim() || anchor,
+            departurePlace: stop.departurePlace.trim() || anchor }
+        })
+        const originEndpoint = { text: origin.name, place: origin }
+        const common = { keywords: form.keywords.trim(), start_date: form.startDate, end_date: endDate, party_size: partySize,
+          budget_cny: budget, max_walking_minutes_per_leg: walkingLimit, stay_together: form.stayTogether,
+          other_costs_cny: otherCosts || null, allowed_modes: form.allowedModes }
+        setForm(previous => ({ ...previous, origin: originEndpoint, stops }))
+        if (multiple) {
+          setProgress('正在按城市查询路线和天气，计算跨城衔接与全程预算…')
+          const bundle = await recommendJourney({ ...common, origin: journeyPlace(origin), round_trip: form.roundTrip, transfers,
+            stops: stops.map((stop, index) => ({ ...journeyPlace(places[index]!), stop_id: stop.id, days: Number(stop.days),
+              arrival_place: stop.arrivalPlace, departure_place: stop.departurePlace })) })
+          setJourney(bundle)
+          setPlanning(null)
+        } else {
+          const destination = places[0]!
+          const stop = stops[0]!
+          const query: PlanningInput = { ...common, origin_city: origin.name, city: destination.planning_city,
+            arrival_station: stop.arrivalPlace, return_station: stop.departurePlace, arrival_time: form.arrivalTime, return_time: form.returnTime }
+          setProgress('正在查询地图、天气和路线，核对时间与预算…')
+          const bundle = { ...await recommend(query), map_selection: { origin: originEndpoint, destination: stop.endpoint } }
+          registerPlaces(bundle.places)
+          setPlanning(bundle)
+          setJourney(null)
         }
-        setForm(previous => ({ ...previous, origin: { text: origin.name, place: origin }, destination: { text: destination.name, place: destination },
-          arrivalStation: query.arrival_station, returnStation: query.return_station }))
-        setProgress('正在查询地图、天气和路线，核对时间与预算…')
-        const bundle = { ...await recommend(query), map_selection: { origin: { text: origin.name, place: origin }, destination: { text: destination.name, place: destination } } }
-        registerPlaces(bundle.places)
-        setPlanning(bundle)
         setTrip(null)
         setDrafts([])
         setVersions([])
       } else {
-        if (form.destination.place?.name !== '武汉') { setFormError('演示行程只提供武汉样例，请选择武汉。'); return }
+        if (firstStop.endpoint.place?.name !== '武汉') { setFormError('演示行程只提供武汉样例，请选择武汉。'); return }
         const input: TripFormInput = {
           city: '武汉', startDate: form.startDate, endDate: form.endDate, partySize, budgetCny: budget,
           walkingLimit, returnTime: form.returnTime, stayTogether: form.stayTogether,
         }
         const created = await api.createTrip(buildCreateTripRequest(input))
         setPlanning(null)
+        setJourney(null)
         setTrip(created)
         setDrafts([])
         setVersions([created.current_plan])
@@ -187,6 +215,22 @@ export default function App() {
     } catch (caught) {
       await handleError(caught)
     } finally { setProgress(null) }
+  }
+
+  async function handleJourneyStay(stopId: string, place: Place) {
+    if (!journey || busy) return
+    clearMessages()
+    setProgress('正在按所选住处更新城内交通及全程预算…')
+    try {
+      const input = { ...journey.input, stops: journey.input.stops.map(stop => stop.stop_id === stopId
+        ? { ...stop, lodging_poi_id: place.poi_id, lodging_name: place.name } : stop) }
+      const next = await recommendJourney(input)
+      setJourney(next)
+      const city = next.segments.find(segment => segment.stop_id === stopId)
+      setNotice(city?.planning?.candidates.some(option => option.lodging?.poi_id === place.poi_id)
+        ? `已按 ${place.name} 的位置更新交通与费用参考。` : `暂未核实 ${place.name} 的住宿路线，请核对位置。`)
+    } catch (caught) { await handleError(caught) }
+    finally { setProgress(null) }
   }
 
   async function handleChooseStay(place: Place) {
@@ -322,14 +366,17 @@ export default function App() {
         registerPlaces(cached.places)
         const input = cached.input
         setForm({
-          origin: cached.map_selection?.origin ?? endpoint(input.origin_city), destination: cached.map_selection?.destination ?? endpoint(input.city),
-          arrivalStation: input.arrival_station, returnStation: input.return_station, arrivalTime: input.arrival_time, returnTime: input.return_time,
+          origin: cached.map_selection?.origin ?? endpoint(input.origin_city),
+          stops: [{ id: 'first', endpoint: cached.map_selection?.destination ?? endpoint(input.city), days: '2',
+            arrivalPlace: input.arrival_station, departurePlace: input.return_station }],
+          roundTrip: false, transfers: {}, arrivalTime: input.arrival_time, returnTime: input.return_time,
           startDate: input.start_date, endDate: input.end_date, partySize: String(input.party_size), budget: input.budget_cny,
           keywords: input.keywords, otherCosts: input.other_costs_cny ?? '', allowedModes: input.allowed_modes ?? ['transit', 'walking'],
           walkingLimit: input.max_walking_minutes_per_leg === null ? '' : String(input.max_walking_minutes_per_leg), stayTogether: input.stay_together,
         })
       }
       setPlanning(cached)
+      setJourney(null)
       setTrip(savedTrip)
       setDrafts(savedDrafts)
       setVersions(savedVersions)
@@ -358,9 +405,13 @@ export default function App() {
   return <div className="travel-site">
     <a href="#main" className="skip-link">跳到主要内容</a>
     <SiteHeader page={route.page} mode={mode} theme={theme} guideId={guideId} onNavigate={openPage} onToggleTheme={toggle} />
-    {route.page === 'home' && <HomePage mode={mode} onNavigate={openPage} onChooseCity={city => changeForm({ destination: endpoint(city) })} />}
+    {route.page === 'home' && <HomePage mode={mode} onNavigate={openPage} onChooseCity={city => changeForm({
+      stops: [stopWithPlace(form.stops[0]!, endpoint(city))], transfers: {}, roundTrip: false,
+    })} />}
     {route.page === 'explore' && <ExplorePage values={form} busy={busy} progress={progress} formError={formError} demo={mode === 'mock'} messages={messages} onChange={changeForm} onSubmit={() => void handleCreate()} />}
-    {route.page === 'guide' && <GuidePage mode={mode} planning={planning} trip={trip} drafts={drafts} draft={selectedDraft} busy={busy}
+    {route.page === 'guide' && journey && !route.tripId && <JourneyPage mode={mode} bundle={journey} messages={messages} progress={progress}
+      busy={busy} onNavigate={openPage} onChooseStay={(id, place) => void handleJourneyStay(id, place)} />}
+    {route.page === 'guide' && (!journey || !!route.tripId) && <GuidePage mode={mode} planning={planning} trip={trip} drafts={drafts} draft={selectedDraft} busy={busy}
       restoring={restoring} messages={messages} progress={progress} onNavigate={openPage} onSave={candidate => void handleSave(candidate)}
       onChooseStay={place => void handleChooseStay(place)} onSignal={() => setSheet('signal')} onHistory={() => setSheet('history')}
       onRefresh={() => void handleRequery()} onSelect={setSelectedDraftId} onConfirm={draft => void handleConfirm(draft)} />}

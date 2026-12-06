@@ -84,6 +84,45 @@ def rule_record(**changes):
     return record
 
 
+def test_forecast_grid_is_fetched_once_for_multiple_dates(provider, monkeypatch):
+    from app.external_schemas import WeatherRequest
+    from app.qweather_adapter import QWeatherAdapter
+
+    enable_provider(monkeypatch)
+    first = weather_payload()
+    next_day = json.loads(json.dumps(first['days'][0]).replace('2026-10-22', '2026-10-23').replace('2026-10-21', '2026-10-22'))
+    first['days'].append(next_day)
+    provider['handler'] = lambda _request: httpx.Response(200, json=first)
+    weather = QWeatherAdapter(provider['http'])
+    today = weather.get_weather_risk(WeatherRequest.model_validate(WEATHER))
+    tomorrow = weather.get_weather_risk(WeatherRequest.model_validate({**WEATHER, 'on_date': '2026-10-22'}))
+    late = weather.get_weather_risk(WeatherRequest.model_validate({**WEATHER, 'on_date': '2026-11-05'}))
+    assert today.status == tomorrow.status == 'PASS'
+    assert today.data.on_date != tomorrow.data.on_date
+    assert today.evidence.fetched_at == tomorrow.evidence.fetched_at == NOW
+    assert late.code == 'forecast_out_of_range'
+    assert len(provider['requests']) == 1
+
+
+@pytest.mark.parametrize('query,name,kind', [('安徽', '安徽省', 'region'), ('安徽省', '安徽省', 'region'), ('天津', '天津市', 'area')])
+def test_province_search_uses_administrative_coordinates(provider, monkeypatch, query, name, kind):
+    enable_provider(monkeypatch)
+
+    def reply(request):
+        assert request.url.path == '/v3/config/district'
+        assert request.url.params['keywords'] == query
+        assert request.url.params['subdistrict'] == '0'
+        return httpx.Response(200, json={'status': '1', 'districts': [
+            {'name': name, 'level': 'province', 'center': '117.284,31.862'},
+        ]})
+
+    provider['handler'] = reply
+    result = client.get('/api/guide/places', params={'q': query}, headers=KEY).json()
+    assert result['status'] == 'PASS'
+    assert [(place['name'], place['kind']) for place in result['data']] == [(name, kind)]
+    assert len(provider['requests']) == 1
+
+
 def write_rules(tmp_path, monkeypatch, records):
     path = tmp_path / "rules.json"
     path.write_text(json.dumps({"records": records}, ensure_ascii=False), encoding="utf-8")

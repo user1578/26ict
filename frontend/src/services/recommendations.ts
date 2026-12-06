@@ -17,12 +17,14 @@ export interface Evidence { source: string; fetched_at: string; source_ref: stri
 export interface ToolResult<T> { status: string; code: string; message: string; evidence: Evidence; data: T | null }
 export interface Weather { on_date: string; temperature_min_c: number; temperature_max_c: number
   conditions: string[]; risk_check: string; risk_factors: string[]; note: string }
+export interface CalendarDay { date: string; kind: 'visit' | 'flexible'; weather: ToolResult<Weather> | null }
 interface PlaceRules { ticket_price_cny: string | null }
 export interface SelectedRoute { mode: string; duration_minutes: number; walking_minutes: number | null
   distance_meters: number; cost_cny: string | null; evidence: Evidence }
 export interface Recommendation {
   profile: string; label: string; reason: string; rank: number; recommended: boolean; score: number
   ranking_note: string; known_cost_cny: string; remaining_cny: string; cost_complete: boolean
+  known_transport_cny?: string; known_tickets_cny?: string; calendar?: CalendarDay[]
   available_balance_cny: string | null; paid_cny: string; estimated_cny: string
   missing_costs: string[]; warnings: string[]; feasibility: 'feasible' | 'unverified' | 'infeasible'
   lodging: Place | null

@@ -10,6 +10,7 @@ from .recommendations import RecommendationEngine, RecommendationInput, stamp
 from .travel_api import Store, PathId
 from .travel_schemas import TripView
 from .travel_guide import GuideRequest, build_guide
+from .journey import JourneyInput, recommend_journey
 
 router = APIRouter(tags=['规则推荐'])
 
@@ -34,6 +35,11 @@ def guide(body: GuideRequest, engine: Engine):
 @router.post('/api/recommendations')
 def recommend(body: RecommendationInput, engine: Engine):
     return engine.recommend(body)
+
+
+@router.post('/api/journeys/recommendations')
+def recommend_multi_city(body: JourneyInput, engine: Engine):
+    return recommend_journey(body, engine)
 
 
 @router.post('/api/trips/{trip_id}/recommendations')

@@ -47,7 +47,7 @@ class PlaceSuggestion(Contract):
     district: str | None = None
     address: str | None = None
     location: Coordinates
-    kind: Literal['area', 'place']
+    kind: Literal['area', 'place', 'region']
 
 
 class RouteRequest(Contract):

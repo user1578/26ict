@@ -1,8 +1,8 @@
 // Real browser + real B HTTP. Provider facts for lifecycle tests are explicitly simulated.
 // Live provider evidence is tested separately against the normal local service.
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { resolve, dirname } from 'node:path'
@@ -52,13 +52,41 @@ async function shot(page,name,fullPage=false){
   await page.screenshot({path:resolve(shots,`${name}.png`),fullPage,animations:'disabled'})
 }
 async function version(page,n){await page.waitForFunction(v=>document.querySelector('.mission-meta')?.textContent?.replace(/\s/g,'').includes(`V${v}`),n)}
+const upcoming=days=>new Date(Date.now()+days*86400000).toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})
+
+async function record(page, output) {
+  if (!output) return async () => {}
+  const video = resolve(output)
+  mkdirSync(dirname(video), { recursive: true })
+  const framesDir = mkdtempSync(resolve(dirname(video), 'screen-frames-'))
+  const frames = []
+  const session = await page.context().newCDPSession(page)
+  session.on('Page.screencastFrame', ({ data, sessionId, metadata }) => {
+    const name = `${frames.length}.jpg`
+    writeFileSync(resolve(framesDir, name), data, 'base64')
+    frames.push({ name, at: metadata.timestamp ?? Date.now() / 1000 })
+    void session.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+  })
+  await session.send('Page.startScreencast', { format: 'jpeg', quality: 81, maxWidth: 1280, maxHeight: 900, everyNthFrame: 2 })
+  return async () => {
+    await session.send('Page.stopScreencast')
+    await session.detach()
+    assert.ok(frames.length > 15, 'Recording needs actual browser frames')
+    const list = frames.map((frame, index) => `file '${frame.name}'\nduration ${Math.max(.04, (frames[index + 1]?.at ?? frame.at + 1) - frame.at).toFixed(3)}`).join('\n')
+    const input = resolve(framesDir, 'frames.txt')
+    writeFileSync(input, `${list}\nfile '${frames.at(-1).name}'\n`)
+    const encoded = spawnSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '1', '-i', input,
+      '-vf', 'fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', video], { encoding: 'utf8', windowsHide: true })
+    assert.equal(encoded.status, 0, encoded.error?.message ?? encoded.stderr)
+  }
+}
+
 async function fill(page,city='杭州',live=false){
   await page.getByTestId('field-city').fill(city)
   await page.getByTestId('field-origin').fill('上海')
   const dates=page.locator('input[type="date"]')
-  const upcoming=days=>new Date(Date.now()+days*86400000).toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})
   await dates.nth(0).fill(live ? upcoming(1) : '2026-11-10');await dates.nth(1).fill(live ? upcoming(2) : '2026-11-11')
-  const more=page.locator('.travel-preferences')
+  const more=page.locator('.travel-preferences:not(.transfer-fields)')
   if (await more.getAttribute('open') === null) await more.locator('summary').click()
   await page.getByLabel('其他费用估算（元）').fill('200')
   await page.getByLabel('同行人数').fill('2')
@@ -77,6 +105,120 @@ async function verifyFixtureEvent(page){
   await page.getByTestId('decision-dock').waitFor()
   await page.locator('[data-testid="confirm-draft"]:enabled').first().waitFor()
 }
+
+async function exerciseJourney(page, base, { live = false, recording } = {}) {
+  const stopCapture = await record(page, recording)
+  const pause = (ms = 900) => recording ? new Promise(resolvePause => setTimeout(resolvePause, ms)) : Promise.resolve()
+  await page.goto(base, { waitUntil: 'networkidle' })
+  await pause()
+  if (recording) {
+    await page.locator('#scenery').evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+    await pause(1250)
+    await page.getByRole('button', { name: '下一个目的地' }).click()
+    await pause(1200)
+  }
+  await page.getByTestId('start-exploring').click()
+  const sheet = page.getByTestId('map-sheet')
+  await sheet.waitFor()
+  assert.equal(await page.getByTestId('map-zoom').textContent(), '100%')
+  await pause()
+  const box = await sheet.boundingBox()
+  await page.mouse.move(box.x + box.width * .58, box.y + box.height * .52)
+  await page.mouse.wheel(0, -230)
+  await page.waitForFunction(() => document.querySelector('[data-testid="map-zoom"]')?.textContent !== '100%')
+  await page.getByRole('button', { name: '放大地图' }).click()
+  await pause(480)
+  const beforePan = await sheet.locator('.map-world').getAttribute('style')
+  await page.mouse.move(box.x + box.width * .46, box.y + box.height * .35)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * .38, box.y + box.height * .44, { steps: 16 })
+  await page.mouse.up()
+  assert.notEqual(await sheet.locator('.map-world').getAttribute('style'), beforePan)
+  await pause()
+  await page.getByRole('button', { name: '全国', exact: true }).click()
+  assert.equal(await page.getByTestId('map-zoom').textContent(), '100%')
+  await page.getByTestId('add-stop').click()
+  await page.getByTestId('field-stop-2').fill(live ? '南京' : '景德镇')
+  if (!live) {
+    await page.getByTestId('map-place-preview').getByRole('heading', { name: '景德镇' }).waitFor()
+    await pause(950)
+    await page.getByRole('button', { name: '加入下一站' }).click()
+    await page.getByTestId('field-stop-3').fill('黄山')
+    await pause(950)
+    await page.getByRole('button', { name: '上移第 3 站' }).click()
+    assert.equal(await page.getByTestId('field-stop-2').inputValue(), '黄山')
+    assert.equal(await page.getByTestId('field-stop-3').inputValue(), '景德镇')
+    await page.getByTestId('add-stop').click()
+    await page.getByRole('button', { name: '移除第 4 站' }).click()
+    await page.getByLabel('最后回到出发地').check()
+    await page.getByTestId('stay-days').nth(2).fill('3')
+  }
+  const start = live ? upcoming(1) : '2026-12-28'
+  await page.getByLabel('出发日期').fill(start)
+  const finish = live ? upcoming(4) : '2027-01-03'
+  assert.equal(await page.locator('.date-fields input').nth(1).inputValue(), finish)
+  const transfer = page.locator('.transfer-fields')
+  await transfer.locator('summary').click()
+  const firstLeg = transfer.locator('.transfer-form-leg').first()
+  await firstLeg.getByLabel('跨城方式').selectOption('rail')
+  await firstLeg.getByLabel('出发（当地时间）').fill(`${start}T08:00`)
+  await firstLeg.getByLabel('抵达（当地时间）').fill(`${start}T09:00`)
+  await firstLeg.getByLabel('全团交通费用（元）').fill('150')
+  if (!live) {
+    const nextLeg = transfer.locator('.transfer-form-leg').nth(1)
+    await nextLeg.getByLabel('抵达（当地时间）').fill('2026-12-30T09:00')
+  }
+  await transfer.locator('summary').click()
+  await page.getByRole('button', { name: '查看全程', exact: true }).click()
+  await page.getByTestId('map-flight').waitFor()
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
+  await shot(page, live ? '12-live-planner-multi' : '11-planner-multi-desktop')
+  await pause(1400)
+  const response = page.waitForResponse(r => r.url().endsWith('/api/journeys/recommendations') && r.request().method() === 'POST')
+  await page.getByTestId('create-trip').click()
+  const payloadResponse = await response
+  assert.equal(payloadResponse.status(), 200)
+  const payload = await payloadResponse.json()
+  await page.getByTestId('journey-guide').waitFor()
+  const ordered = live ? ['杭州', '南京'] : ['杭州', '黄山', '景德镇']
+  assert.deepEqual(payload.input.stops.map(item => item.name), ordered)
+  assert.equal(payload.input.end_date, finish)
+  assert.equal(payload.transfers[0].cost_cny, '150.00')
+  assert.equal(payload.candidates[0].known_transfer_cny, '150.00')
+  assert.equal(payload.segments[0].visit_start, start)
+  assert.equal(payload.agentarts_connected, false)
+  assert.ok(payload.segments.every(segment => segment.planning?.candidates.length))
+  assert.equal(await page.getByTestId('save-recommendation').count(), 0)
+  await shot(page, live ? '14-live-guide-multi' : '13-guide-multi-desktop')
+  await pause(1300)
+  await page.getByRole('link', { name: '路线对比' }).click()
+  if (!live) {
+    const alternative = page.getByTestId('journey-option').nth(1)
+    await alternative.click()
+    assert.equal(await alternative.getAttribute('aria-pressed'), 'true')
+    assert.doesNotMatch(await page.locator('main').innerText(), /recommendation_risk|recommendation_data/)
+  } else {
+    assert.ok(payload.segments.some(segment => segment.planning.candidates.some(option => option.days.some(day => day.weather?.status === 'PASS' && day.weather.evidence.data_type === 'real'))))
+  }
+  await pause(1200)
+  await page.getByRole('link', { name: '各站攻略' }).click()
+  const city = page.getByTestId('journey-city').nth(1)
+  await city.click()
+  assert.equal(await city.getAttribute('aria-pressed'), 'true')
+  await page.getByTestId('recommendation-itinerary').waitFor()
+  await pause(1250)
+  await page.getByTestId('journey-city').first().click()
+  if (!live || recording) {
+    await page.locator('#food').evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+    await page.getByTestId('nearby-results').waitFor()
+    await pause(1300)
+    await page.locator('#stay').evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+    await pause(1500)
+    await shot(page, '15-multi-nearby-desktop')
+  }
+  await stopCapture()
+}
+
 try {
   const apiPort=await freePort(), uiPort=await freePort(), key=`e2e-${randomBytes(16).toString('hex')}`
   const env={TRAVELGUARD_TOOL_API_KEY:key,TRAVELGUARD_TOOL_KEY:key,AMAP_API_KEY:'e2e-map-fixture',
@@ -93,13 +235,24 @@ try {
   page.on('pageerror',e=>errors.push(String(e)))
   await page.goto(base,{waitUntil:'networkidle'})
   await page.getByRole('heading',{name:/山河辽阔，\s*下一站见。/}).waitFor()
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'light')
   await shot(page,'01-home-desktop')
   const cover=page.getByRole('group',{name:'切换首页风景'})
   await cover.getByRole('button',{name:'杭州'}).click()
   assert.equal(await cover.getByRole('button',{name:'杭州'}).getAttribute('aria-pressed'),'true')
+  await page.getByRole('button',{name:'下一个目的地'}).click()
+  assert.equal(await page.getByRole('button',{name:'看杭州的风景',exact:true}).getAttribute('data-position'),'center')
+  assert.match(await page.locator('.destination-card[data-position="left"]').evaluate(el=>getComputedStyle(el).transform),/matrix3d/)
+  await page.locator('.destination-gallery[data-revealed="true"]').waitFor()
+  await shot(page,'01-home-carousel-desktop')
   await page.getByTestId('start-exploring').click()
   await page.getByTestId('explore-page').waitFor()
   assert.equal(new URL(page.url()).pathname,'/explore')
+  await page.getByTestId('field-city').fill('安徽')
+  await page.getByRole('option',{name:/安徽省/}).first().click()
+  await page.getByTestId('map-place-preview').getByRole('heading',{name:'安徽省',exact:true}).waitFor()
+  await page.getByTestId('create-trip').click()
+  await page.getByRole('alert').filter({hasText:'选一个城市、区县或具体地点'}).waitFor()
   await page.getByTestId('field-city').fill('阳朔')
   await page.getByRole('option',{name:/阳朔县/}).first().waitFor()
   await page.getByTestId('field-city').press('ArrowDown')
@@ -107,21 +260,20 @@ try {
   assert.equal(await page.getByTestId('field-city').inputValue(),'阳朔县')
   assert.equal(await page.getByTestId('map-destination').count(),1)
   assert.equal(await page.getByTestId('map-flight').count(),1)
-  const mapChoices=page.getByRole('button',{name:'设为出发地',exact:true})
-  await mapChoices.click()
-  await page.getByRole('button',{name:'将北京设为出发地',exact:true}).click()
+  await page.getByTestId('field-origin').focus()
+  await page.getByRole('button',{name:'全国',exact:true}).click()
+  await page.getByRole('button',{name:'查看北京',exact:true}).click()
+  await page.getByTestId('map-place-preview').getByRole('heading',{name:'北京',exact:true}).waitFor()
+  await page.getByRole('button',{name:'设为出发地',exact:true}).click()
   assert.equal(await page.getByTestId('field-origin').inputValue(),'北京')
   await shot(page,'02-planner-desktop')
-  await page.getByRole('button',{name:'选择上海或杭州',exact:true}).click()
-  await page.getByRole('button',{name:'上海',exact:true}).click()
-  assert.equal(await page.getByTestId('field-origin').inputValue(),'上海')
-  steps.push('home scene controls -> map -> keyboard county suggestion -> map markers and flight arc')
+  steps.push('home image switching, 3D carousel and scroll reveal -> map -> keyboard county suggestion -> map pin and form linked')
   await fill(page)
   assert.equal(await page.getByTestId('mode-transit').isChecked(),true)
   assert.equal(await page.getByTestId('mode-walking').isChecked(),true)
   assert.equal(await page.getByTestId('mode-bicycling').isChecked(),false)
   assert.equal(await page.getByTestId('mode-driving').isChecked(),false)
-  await shot(page,'01-setup-dark')
+  await shot(page,'01-setup-light')
   assert.equal(await page.locator('.mode-link').count(),0)
   assert.equal(await page.getByText('生成 V1 并启动智能体',{exact:true}).count(),0)
   let finishPlanning
@@ -190,8 +342,9 @@ try {
   await shot(page,'04-controlled-version-history')
   await page.keyboard.press('Escape')
   await page.getByTestId('theme-toggle').click()
-  assert.equal(await page.locator('html').getAttribute('data-theme'),'light')
-  await shot(page,'05-console-light')
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'dark')
+  await shot(page,'05-console-dark')
+  await page.getByTestId('theme-toggle').click()
   await page.setViewportSize({width:390,height:844})
   await page.getByTestId('recommendations').scrollIntoViewIfNeeded()
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
@@ -204,14 +357,28 @@ try {
   await phone.getByTestId('start-exploring').tap();await phone.getByTestId('explore-page').waitFor()
   assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
   await shot(phone,'05-planner-mobile')
+  await phone.getByRole('button',{name:'放大地图'}).tap()
+  assert.equal(await phone.getByTestId('map-zoom').textContent(),'140%')
+  await phone.getByRole('button',{name:'拖动地图'}).tap()
+  assert.equal(await phone.getByRole('button',{name:'退出拖动'}).getAttribute('aria-pressed'),'true')
+  await phone.getByRole('button',{name:'全国',exact:true}).tap()
+  assert.equal(await phone.getByTestId('map-zoom').textContent(),'100%')
   await fill(phone);await phone.getByTestId('create-trip').tap()
   await phone.getByTestId('recommendations').waitFor()
   assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
   await shot(phone,'06-guide-mobile-fixture')
   await phone.goBack();await phone.getByTestId('explore-page').waitFor()
   assert.equal(await phone.getByTestId('field-city').inputValue(),'杭州')
+  await phone.getByTestId('add-stop').tap()
+  await phone.getByTestId('field-stop-2').fill('南京')
+  await phone.getByRole('button',{name:'上移第 2 站'}).tap()
+  assert.equal(await phone.getByTestId('field-city').inputValue(),'南京')
+  await phone.getByTestId('create-trip').tap()
+  await phone.getByTestId('journey-guide').waitFor()
+  assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+  await shot(phone,'16-guide-multi-mobile')
   await mobile.close()
-  steps.push('touch navigation across all three pages, viewport overflow and back-button state')
+  steps.push('touch map zoom and pan mode, all three pages, mobile multi-city reorder and plan, back-button state and viewport overflow')
   // Existing offline simulation remains available to automated tests with clear labels.
   const mock=await context.newPage();await mock.goto(`${base}?mode=mock`)
   await mock.getByTestId('start-exploring').click()
@@ -236,8 +403,9 @@ try {
   let releaseNearby
   const pendingNearby=new Promise(resolve=>{releaseNearby=resolve})
   await preferences.route('**/api/guide/nearby',async route=>{await pendingNearby;await route.continue()})
-  await preferences.getByTestId('search-nearby').click()
+  await preferences.locator('#food').evaluate(el=>el.scrollIntoView({block:'start',behavior:'instant'}))
   try {
+    await preferences.getByText('正在找附近地点…',{exact:false}).waitFor()
     assert.equal(await preferences.getByTestId('guide-day').isDisabled(),true)
     assert.equal(await preferences.getByTestId('food-keyword').isDisabled(),true)
   } finally { releaseNearby() }
@@ -265,6 +433,25 @@ try {
   await preferences.getByTestId('no-feasible-route').waitFor()
   assert.equal(await preferences.getByTestId('save-recommendation').isDisabled(),true)
   steps.push('walking-only 10-minute limit finds no feasible route and never offers a false best route')
+
+  const multi = await context.newPage()
+  multi.on('pageerror', e => errors.push(`multi-city: ${e}`))
+  await exerciseJourney(multi, base, { recording: process.env.E2E_RECORDING })
+  steps.push('wheel zoom, drag and fit -> add and reorder three stops -> enter rail time and fare -> cross-year multi-city backend -> route and city switches -> automatically searched meals and stays')
+
+  const long = await context.newPage()
+  await long.goto(`${base}explore`)
+  const year = new Date().getFullYear() + 1
+  const start = `${year}-12-20`, end = `${year + 1}-01-18`
+  await long.getByLabel('出发日期').fill(start)
+  await long.getByLabel('返回日期').fill(end)
+  await long.getByTestId('create-trip').click()
+  const week = long.getByTestId('itinerary-week')
+  await week.selectOption('4')
+  assert.match(await long.getByTestId('recommendation-itinerary').innerText(), /第 30 天/)
+  await long.getByText('临近出发时再查看天气', { exact: true }).first().waitFor()
+  assert.equal(await long.getByTestId('save-recommendation').isDisabled(), true)
+  steps.push('30-day cross-year single-city itinerary with out-of-range weather and formal validation gate')
 
   // Actual providers: use the normal local service, not the fixture server.
   if(process.env.E2E_SKIP_LIVE!=='1'){
@@ -330,6 +517,10 @@ try {
     assert.ok(county.places.some(p=>p.location && p.location.longitude>110 && p.location.longitude<111 && p.location.latitude>24 && p.location.latitude<25))
     await livePage.getByTestId('recommendation-card').first().waitFor()
     steps.push('live providers: Yangshuo County search and planning, Hangzhou and Nanjing POIs/routes/weather, nearby food and stays, incomplete rules block V1')
+    const liveMulti = await live.newPage()
+    liveMulti.on('pageerror', e => errors.push(`live multi-city: ${e}`))
+    await exerciseJourney(liveMulti, liveBase, { live: true })
+    steps.push('live providers: multi-city Hangzhou and Nanjing candidates, shared rail budget and weather')
     await live.close()
   }
   assert.deepEqual(errors,[])

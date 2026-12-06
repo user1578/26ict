@@ -5,7 +5,7 @@ export interface MapPlace {
   name: string
   planning_city: string
   location: LonLat
-  kind: 'area' | 'place'
+  kind: 'area' | 'place' | 'region'
   district?: string | null
   address?: string | null
   station?: string
@@ -27,6 +27,7 @@ const cities = [
   ['南昌', 115.8582, 28.6829, '南昌站', false], ['重庆', 106.5516, 29.5630, '重庆北站', false],
   ['兰州', 103.8343, 36.0611, '兰州站', true], ['乌鲁木齐', 87.6168, 43.8256, '乌鲁木齐站', true],
   ['拉萨', 91.1322, 29.6604, '拉萨站', true], ['哈尔滨', 126.535, 45.8038, '哈尔滨站', true],
+  ['黄山', 118.3375, 29.7147, '黄山北站', false], ['景德镇', 117.1784, 29.2688, '景德镇北站', false],
 ] as const
 
 export const popularPlaces: MapPlace[] = cities.map(([name, longitude, latitude, station, mapLabel]) => ({
@@ -56,9 +57,10 @@ export async function searchPlaces(query: string, signal?: AbortSignal): Promise
 
 export async function resolvePlace(selection: Endpoint, label: string): Promise<MapPlace> {
   const known = selection.place ?? popularPlace(selection.text)
+  if (known?.kind === 'region') throw new Error(`请从${known.name}选一个城市、区县或具体地点作为${label}。`)
   if (known) return known
   const results = await searchPlaces(selection.text)
   const exact = results.filter(place => cityKey(place.name) === cityKey(selection.text))
-  if (exact.length === 1) return exact[0]!
+  if (exact.length === 1 && exact[0]?.kind !== 'region') return exact[0]!
   throw new Error(results.length ? `请从下拉结果中选择${label}，以便确认位置。` : `没有找到${label}，请试试完整的城市、区县或地点名。`)
 }
