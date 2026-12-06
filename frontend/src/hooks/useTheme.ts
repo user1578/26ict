@@ -16,7 +16,7 @@ function readTheme(): Theme {
 
 function applyTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#faf8f2' : '#19221c')
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#fdfbf6' : '#25211c')
   try {
     localStorage.setItem(KEY, theme)
   } catch {

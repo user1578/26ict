@@ -42,7 +42,7 @@ export function SiteHeader({ page, mode, theme, guideId, onNavigate, onToggleThe
 export function SiteFooter() {
   return <footer className="site-footer">
     <div className="site-footer-inner"><span>TravelGuard · 旅途智盾</span>
-      <details><summary>图片来源</summary><ul>{photoCredits.map(photo => <li key={photo.src}>
+      <details><summary>图片来源</summary><p>本次接入的旅行风景和菜品配图由项目提供。公开素材来源如下。</p><ul>{photoCredits.map(photo => <li key={photo.src}>
         <a href={photo.source} target="_blank" rel="noreferrer">{photo.caption}</a> · {photo.author} · <a href={photo.licenseUrl} target="_blank" rel="noreferrer">{photo.license}</a>
       </li>)}</ul><p>图片按页面尺寸缩放与裁剪，原图见各来源链接。</p></details>
     </div>

@@ -11,11 +11,11 @@ function PlaceLocation({ place }: { place: Place }) {
   return <><h4>{place.name}</h4><p>{place.address ?? place.district ?? '地址待核实'} {href && <a href={href} target="_blank" rel="noreferrer">查看位置</a>}</p></>
 }
 
-export function StayFoodPanel({ bundle, candidate, busy, searchable, onChooseStay }: {
-  bundle: PlanningBundle; candidate: Recommendation; busy: boolean; searchable: boolean
+export function StayFoodPanel({ bundle, candidate, busy, searchable, onChooseStay, destinationAddress }: {
+  bundle: PlanningBundle; candidate: Recommendation; busy: boolean; searchable: boolean; destinationAddress?: string | null
   onChooseStay: (place: Place) => void
 }) {
-  const profile = destinationProfile(bundle.input.city)
+  const profile = destinationProfile(bundle.input.city, destinationAddress)
   const dates = [...new Set(candidate.days.filter(detail => detail.kind !== 'lodging' && detail.place?.location).map(detail => detail.date))]
   const [day, setDay] = useState(dates[0] ?? '')
   const [hotelKeyword, setHotelKeyword] = useState('酒店')
@@ -99,7 +99,7 @@ export function StayFoodPanel({ bundle, candidate, busy, searchable, onChooseSta
       </Reveal>
       {candidate.lodging && <div className="chosen-hotel"><Icon name="pin" size={22} /><div><strong>这份方案已按 {candidate.lodging.name} 计算交通</strong><p>房态、价格和入住条件请向酒店确认。</p></div></div>}
       {guide ? <div className="stay-results">
-        <h3>建议住在 {guide.area.name}</h3><p>{guide.area.basis} {simulated ? '下方住宿为演示数据。' : '附近住处来自高德地图。'}</p>
+        <h3>建议住在 {guide.area.name}</h3><p>可以先看看这天要去的地方附近有哪些住处。{simulated ? '以下地点为演示数据。' : '地点参考高德地图。'}</p>
         <div className="stay-list">{(guide.hotels.data ?? []).map(place => <article key={place.poi_id}>
           <PlaceLocation place={place} />
           {guide.hotel_routes?.hotel_id === place.poi_id && <p>当天到住处 · {routeText(guide.hotel_routes.to_hotel.selected)}{guide.hotel_routes.next_morning && <><br />次日出发 · {routeText(guide.hotel_routes.next_morning.selected)}</>}</p>}

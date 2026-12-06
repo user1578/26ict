@@ -90,7 +90,7 @@ export function registerPlaces(places: Array<{poi_id: string; name: string}>) {
 }
 
 export function poiName(poiId: string): string {
-  return liveNames.get(poiId) ?? poiById.get(poiId)?.name ?? poiId
+  return liveNames.get(poiId) ?? poiById.get(poiId)?.name ?? '地点名称暂缺'
 }
 
 export function poiRule(poiId: string): RuleRecord | undefined {

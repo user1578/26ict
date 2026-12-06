@@ -48,8 +48,8 @@ export async function recommend(input: PlanningInput, tripId?: string): Promise<
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
   })
   if (!response.ok) {
-    if (response.status === 502) throw new Error('暂时无法连接行程服务，请确认本机后端已启动。')
-    throw new Error(`路线查询未完成（HTTP ${response.status}），请检查输入或稍后重试。`)
+    if (response.status >= 500) throw new Error('暂时无法连接行程服务，请稍后再试。')
+    throw new Error('这次没能查到路线，请检查旅行条件后再试。')
   }
   return response.json() as Promise<PlanningBundle>
 }

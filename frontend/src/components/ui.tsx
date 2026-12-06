@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { Check, CheckStatus, DraftStatus } from '../types.ts'
-import { checkLabel, checkTone } from '../lib/labels.ts'
+import { checkLabel, checkStatusText, checkTone, travelerMessage } from '../lib/labels.ts'
 
 export type IconName =
   | 'signal'
@@ -168,13 +168,7 @@ export function Badge({
 }
 
 export function CheckBadge({ status }: { status: CheckStatus }) {
-  const labels: Record<CheckStatus, string> = {
-    PASS: '通过',
-    FAIL: '不通过',
-    UNKNOWN: '未知',
-    NOT_APPLICABLE: '不适用',
-  }
-  return <Badge tone={checkTone(status)}>{labels[status]}</Badge>
+  return <Badge tone={checkTone(status)}>{checkStatusText(status)}</Badge>
 }
 
 export function DraftStateBadge({ status }: { status: DraftStatus }) {
@@ -211,7 +205,7 @@ export function CheckList({
           <span className="check-name">
             {checkLabel(check.name)} <CheckBadge status={check.status} />
           </span>
-          <span className="check-detail">{check.detail}</span>
+          <span className="check-detail">{travelerMessage(check.detail, '这项安排需要再核对。')}</span>
         </li>
       ))}
     </ul>

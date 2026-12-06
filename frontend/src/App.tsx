@@ -187,7 +187,7 @@ export default function App() {
           const stop = stops[0]!
           const query: PlanningInput = { ...common, origin_city: origin.name, city: destination.planning_city,
             arrival_station: stop.arrivalPlace, return_station: stop.departurePlace, arrival_time: form.arrivalTime, return_time: form.returnTime }
-          setProgress('正在查询地图、天气和路线，核对时间与预算…')
+          setProgress('正在查询地图、天气和路线…')
           const bundle = { ...await recommend(query), map_selection: { origin: originEndpoint, destination: stop.endpoint } }
           registerPlaces(bundle.places)
           setPlanning(bundle)
@@ -305,7 +305,7 @@ export default function App() {
     clearMessages()
     setSheet(null)
     if (mode === 'real' && !planning) {
-      setError('此浏览器缺少此旅行的规划上下文。请用原来规划这趟旅行的浏览器打开。')
+      setError('当前浏览器没有这趟旅行的原始规划资料。请用原来规划旅行的浏览器打开。')
       return
     }
     setProgress('正在保存你上报的行程变动…')
@@ -316,7 +316,7 @@ export default function App() {
       setProgress('正在查看哪些安排需要调整…')
       if (mode === 'real' && planning) {
         await updateRecommendations(updated, planning)
-        setNotice(`${label}已记录。未核实异常会阻止确认，已保存的行程继续生效。`)
+        setNotice(`${label}已记录。变动核实后可以确认新的安排，当前行程仍可查看。`)
       } else {
         for (const request of buildDraftRequests(updated, buildCandidatePlans(updated))) await api.createDraft(updated.trip_id, request)
         await refresh(updated.trip_id)
@@ -409,7 +409,7 @@ export default function App() {
       stops: [stopWithPlace(form.stops[0]!, endpoint(city))], transfers: {}, roundTrip: false,
     })} />}
     {route.page === 'explore' && <ExplorePage values={form} busy={busy} progress={progress} formError={formError} demo={mode === 'mock'} messages={messages} onChange={changeForm} onSubmit={() => void handleCreate()} />}
-    {route.page === 'guide' && journey && !route.tripId && <JourneyPage mode={mode} bundle={journey} messages={messages} progress={progress}
+    {route.page === 'guide' && journey && !route.tripId && <JourneyPage mode={mode} bundle={journey} stops={form.stops} messages={messages} progress={progress}
       busy={busy} onNavigate={openPage} onChooseStay={(id, place) => void handleJourneyStay(id, place)} />}
     {route.page === 'guide' && (!journey || !!route.tripId) && <GuidePage mode={mode} planning={planning} trip={trip} drafts={drafts} draft={selectedDraft} busy={busy}
       restoring={restoring} messages={messages} progress={progress} onNavigate={openPage} onSave={candidate => void handleSave(candidate)}

@@ -84,7 +84,7 @@ export function ExplorePage({ values, busy, progress, formError, demo, messages,
   return <main id="main" className="tour-page explore-page explorer-shell" data-testid="explore-page">
     <header className="explore-heading">
       <h1>下一站，想去哪里？</h1>
-      <p>从地图挑地方，按想去的顺序连成一趟旅行。</p>
+      <p>从地图上挑几个地方，再按想去的顺序排好。</p>
     </header>
     {messages}
     <div className="explore-grid">
@@ -170,7 +170,7 @@ export function ExplorePage({ values, busy, progress, formError, demo, messages,
             <label className="together-field"><input type="checkbox" checked={values.stayTogether} onChange={event => onChange({ stayTogether: event.target.checked })} />同伴尽量一起活动</label>
           </details>
         </fieldset>
-        {demo && <p className="tour-form-note">武汉行程演示，地点和异常均为模拟。</p>}
+        {demo && <p className="tour-form-note">这是武汉示例行程。地点与变动为演示数据。</p>}
         {formError && <p className="tour-form-error" role="alert">{formError}</p>}
         {progress && <p className="tour-form-progress" role="status"><span className="loading-mark" />{progress}</p>}
         <button className="tour-button generate-button" data-testid="create-trip" type="submit" disabled={busy}>生成旅行攻略 <Icon name="arrow" size={19} /></button>

@@ -9,6 +9,7 @@ interface Props {
   trip: TripView
   candidatePlan: TravelPlan | null
   candidateLabel: string | null
+  demo: boolean
 }
 
 interface DiffMaps {
@@ -67,20 +68,20 @@ function ActivityRow({
   flags.push(
     <Badge key="open" tone={openTone}>
       {activity.opening_status === 'confirmed_open'
-        ? '开放已声明'
+        ? '已有开放记录'
         : activity.opening_status === 'confirmed_closed'
           ? '已关闭'
-          : '开放未核实'}
+          : '开放情况待确认'}
     </Badge>,
   )
   if (activity.booking_required) {
     flags.push(
       <Badge key="booking" tone={activity.booking_status === 'confirmed' ? 'pass' : activity.booking_status === 'not_confirmed' ? 'fail' : 'unknown'}>
-        {activity.booking_status === 'confirmed' ? '预约已声明' : activity.booking_status === 'not_confirmed' ? '预约未确认' : '预约未知'}
+        {activity.booking_status === 'confirmed' ? '已有预约记录' : '预约待确认'}
       </Badge>,
     )
   }
-  if (isAdded) flags.push(<Badge key="added" tone="pass">候选新增</Badge>)
+  if (isAdded) flags.push(<Badge key="added" tone="pass">建议新增</Badge>)
   if (removed) flags.push(<Badge key="removed" tone="fail">候选移除</Badge>)
   if (changedTo) flags.push(<Badge key="changed" tone="warn">候选调整</Badge>)
   if (locked) {
@@ -125,11 +126,11 @@ function ActivityRow({
         <p className="activity-note">
           交通{' '}
           {activity.transport_minutes_from_previous === null
-            ? '首段/未知'
+            ? '用时待确认'
             : `${activity.transport_minutes_from_previous} 分钟`}{' '}
           · 步行{' '}
           {activity.walking_minutes_from_previous === null
-            ? '首段/未知'
+            ? '用时待确认'
             : `${activity.walking_minutes_from_previous} 分钟`}
           {activity.booking_required ? ' · 需预约' : ''}
         </p>
@@ -138,7 +139,7 @@ function ActivityRow({
   )
 }
 
-export function RouteSpine({ trip, candidatePlan, candidateLabel }: Props) {
+export function RouteSpine({ trip, candidatePlan, candidateLabel, demo }: Props) {
   const plan = trip.current_plan.plan
   const diff = buildDiff(plan, candidatePlan)
 
@@ -161,9 +162,7 @@ export function RouteSpine({ trip, candidatePlan, candidateLabel }: Props) {
         </div>
         <div className="section-head-right">
           <div className="legend">
-            <span className="legend-item">
-              <Badge tone={plan.activities.some(a=>a.poi_id.startsWith('amap:'))?'neutral':'sim'}>{plan.activities.some(a=>a.poi_id.startsWith('amap:'))?'地图地点':'模拟'}</Badge> 来源单独标注
-            </span>
+            {demo && <span className="legend-item"><Badge tone="sim">演示行程</Badge></span>}
             <span className="legend-item">
               <Badge tone="unknown">待核实</Badge> 出发前再确认
             </span>
@@ -267,8 +266,7 @@ export function RouteSpine({ trip, candidatePlan, candidateLabel }: Props) {
 
       {plan.activities.length > 0 && (
         <p className="activity-note" style={{ marginTop: 'var(--s3)' }}>
-          金额口径 {formatCny(trip.current_plan.budget.conservative_total_cny)}（已付 + 待付 − 已到账退款）；
-          {plan.activities.some(a=>a.poi_id.startsWith('amap:'))?'路线与天气来源见推荐详情，费用为计划估算。':'当前规则与证据来自模拟测试，不构成现实事实。'}
+          计入预算的费用为 {formatCny(trip.current_plan.budget.conservative_total_cny)}。包含已付、待付费用，并已扣除到账退款。
         </p>
       )}
     </section>

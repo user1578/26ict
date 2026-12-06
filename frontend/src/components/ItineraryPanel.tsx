@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { destinationProfile } from '../lib/destinations.ts'
+import { travelerMessage } from '../lib/labels.ts'
+import { attractionPhoto } from '../lib/travelPhotos.ts'
 import { mapLink, routeText } from '../services/guide.ts'
 import { formatCny } from '../services/money.ts'
 import type { CalendarDay, PlanningInput, Recommendation } from '../services/recommendations.ts'
@@ -21,8 +23,8 @@ function calendarFor(candidate: Recommendation, input: PlanningInput): CalendarD
   return days
 }
 
-export function ItineraryPanel({ candidate, input, compact = false, requiresReturn = true }: {
-  candidate: Recommendation; input: PlanningInput; compact?: boolean; requiresReturn?: boolean
+export function ItineraryPanel({ candidate, input, compact = false, requiresReturn = true, destinationAddress }: {
+  candidate: Recommendation; input: PlanningInput; compact?: boolean; requiresReturn?: boolean; destinationAddress?: string | null
 }) {
   const [week, setWeek] = useState(0)
   const [mapOpen, setMapOpen] = useState(false)
@@ -31,7 +33,8 @@ export function ItineraryPanel({ candidate, input, compact = false, requiresRetu
   const pages = Math.max(1, Math.ceil(calendar.length / 7))
   const current = Math.min(week, pages - 1)
   const slice = calendar.slice(current * 7, current * 7 + 7)
-  const photos = destinationProfile(input.city)
+  const photos = destinationProfile(input.city, destinationAddress)
+  const firstVisitDay = slice.find(day => candidate.days.some(detail => detail.date === day.date && detail.kind === 'visit'))?.date
   const pinDetails = candidate.days.filter(day => day.kind !== 'lodging' && day.place?.location && slice.some(date => date.date === day.date))
   const pins: MapPin[] = pinDetails.map((day, index) => ({ id: day.activity_id, name: day.place!.name, location: day.place!.location!, mark: String(index + 1) }))
   const live = calendar.some(day => day.weather?.data && day.weather.evidence.data_type === 'real')
@@ -39,7 +42,7 @@ export function ItineraryPanel({ candidate, input, compact = false, requiresRetu
   const returnLeg = candidate.legs.find(leg => leg.activity_id === null)
 
   return <section className="guide-section day-section" id={compact ? undefined : 'daily'}>
-    <div className="guide-section-heading"><div><h2>每日行程</h2><p>{candidate.label}</p></div>
+    <div className="guide-section-heading"><div><h2>每日行程</h2><p>{travelerMessage(candidate.label, '所选路线')}</p></div>
       {live && <a className="weather-credit" href="https://developer.qweather.com/attribution.html" target="_blank" rel="noreferrer">天气来源 · 和风天气</a>}
       {demo && !live && <span className="weather-credit">天气预报 · 演示数据</span>}</div>
     <div className="itinerary-toolbar">
@@ -62,6 +65,9 @@ export function ItineraryPanel({ candidate, input, compact = false, requiresRetu
     <div data-testid="recommendation-itinerary">
       {slice.map(({ date, weather: dailyWeather }, index) => {
         const details = candidate.days.filter(detail => detail.date === date)
+        const sight = details.filter(detail => detail.kind === 'visit' && detail.place)
+          .map(detail => attractionPhoto(input.city, detail.place!.name)).find(Boolean)
+        const photo = sight ?? (date === firstVisitDay ? photos.itineraryPhoto : undefined)
         const dayForecasts = details.flatMap(detail => detail.kind !== 'lodging' && detail.weather?.data ? [detail.weather] : [])
         const shownForecast = dayForecasts[0] ?? dailyWeather
         const risky = dayForecasts.filter(forecast => forecast.data?.risk_check === 'FAIL')
@@ -73,7 +79,7 @@ export function ItineraryPanel({ candidate, input, compact = false, requiresRetu
           </div>
           {risky.length > 0 && <p className="travel-callout">当天有户外活动风险{risks.length > 0 && ` · ${risks.join('、')}`}。请留意天气变化。</p>}
           {!details.some(detail => detail.kind !== 'lodging') && <p className="flex-day">这天留给休息或自由活动。需要交通或预约的安排请再核对时间。</p>}
-          <div className={`itinerary-layout${index === 0 && !compact && photos.itineraryPhoto && details.length ? ' with-photo' : ''}`}>
+          <div className={`itinerary-layout${photo ? ' with-photo' : ''}`}>
             <ol className="travel-timeline">{details.map(detail => {
               const activity = candidate.plan.activities.find(item => item.id === detail.activity_id)
               if (!activity) return null
@@ -95,8 +101,8 @@ export function ItineraryPanel({ candidate, input, compact = false, requiresRetu
                 </div>
               </li>
             })}</ol>
-            {index === 0 && !compact && photos.itineraryPhoto && details.length > 0 && <Reveal>
-              <TravelPhoto className="itinerary-photo" photo={photos.itineraryPhoto} fallback={false} sizes="(max-width: 700px) 92vw, 34vw" />
+            {photo && <Reveal>
+              <TravelPhoto className="itinerary-photo" photo={photo} fallback={false} sizes="(max-width: 760px) 92vw, 34vw" />
             </Reveal>}
           </div>
         </article>

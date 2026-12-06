@@ -34,7 +34,8 @@ export function GuidePage({ mode, planning, trip, drafts, draft, busy, restoring
       <SiteLink page="explore" mode={mode} onNavigate={onNavigate} className="tour-button">去规划旅行 <Icon name="arrow" size={19} /></SiteLink></>}
   </main>
 
-  const profile = destinationProfile(city)
+  const selectedPlace = planning?.map_selection?.destination.place
+  const profile = destinationProfile(city, selectedPlace?.district ?? selectedPlace?.address)
   const hasGuide = !!planning?.candidates.length
   const activeEvents = trip?.events.filter(event => event.active) ?? []
   const unverified = activeEvents.some(event => event.verification_status !== 'verified')
@@ -92,7 +93,7 @@ export function GuidePage({ mode, planning, trip, drafts, draft, busy, restoring
           <details className="travel-details saved-plan" id="saved-plan" open={!planning || undefined}>
             <summary>查看已保存的行程 V{trip.current_version} 与预算{draft ? '，对照所选调整' : ''}</summary>
             <BudgetRail trip={trip} />
-            <RouteSpine trip={trip} candidatePlan={draft?.plan ?? null} candidateLabel={draft ? '所选调整方案' : null} />
+            <RouteSpine trip={trip} candidatePlan={draft?.plan ?? null} candidateLabel={draft ? '所选调整方案' : null} demo={mode === 'mock'} />
           </details>
         </> : <p>出发前再查一次天气、开放时间和预约要求。保存行程后，如果遇到延误或闭馆，可以回来比较调整方案。</p>}
       </section>

@@ -35,11 +35,11 @@ npm run dev -- --host 127.0.0.1 --port 4173 --strictPort
 
 | 目录 | 用途 |
 | --- | --- |
-| `public/images/banners/` | 城市攻略头图，优先使用横幅照片 |
-| `public/images/cards/` | 景点、美食、人文或住宿区域配图 |
-| `public/images/backgrounds/` | 首页风景和通用山水画回退图 |
+| `public/images/banners/cities/`、`public/images/banners/regions/` | 城市头图和省区风景 |
+| `public/images/cards/sights/`、`public/images/cards/food/` | 景点和菜品配图 |
+| `public/images/backgrounds/home/` | 首页通用风景 |
 
-在 `src/lib/destinations.ts` 的城市配置或 `homeScenes` 中登记新素材。`src` 相对 `public/images/`，支持 JPG、PNG 和 WebP。`focus` 控制裁剪焦点，`compact` 可登记小屏资源及真实宽度，并同时登记主图宽度 `width`。填写实际地点、作者、来源与许可证。图片下方的地点说明和页脚的来源清单随配置更新。未配头图的目的地显示明确标注的通用山水画。卡片配图可按城市补充，酒店结果以搜索到的地点信息展示。宋体标题字体为 Noto Serif SC 的本地子集，许可证见 `public/fonts/`。
+在 `src/lib/travelPhotos.ts` 登记图片、焦点和地点描述，再关联到城市、省区或景点。横幅的 `-compact.webp` 对应小屏，登记时填写实际宽度。城市没有合适头图时会优先显示注明拍摄范围的同省图片，地点归属不明时使用既有通用山水画。城市介绍、首页背景和精选目的地在 `src/lib/destinations.ts` 维护。保留图片原始署名和授权信息，公开素材在页脚列出来源。宋体标题字体为 Noto Serif SC 的本地子集，许可证见 `public/fonts/`。
 
 ## 验证
 
