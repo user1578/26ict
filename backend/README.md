@@ -2,7 +2,7 @@
 
 Python 3.11、FastAPI、标准库 SQLite。提供预算与约束工具，以及初始正式行程、连续异常、重规划草案、用户确认和正式版本持久化的单机闭环。本文及 `/docs`、`/openapi.json` 是 B 端当前接口说明，供 A、C 后续联调。
 
-后端接收结构化方案并做确定性核验；AgentArts 推理和 React 交互分别由 A、C 实现。已提供高德地图、和风天气及本地地点规则适配器，集成分支已通过真实高德地点/路线及和风逐日预报联调；没有付款、退款、预约、改签或华为云连接。
+后端接收结构化方案并做确定性核验。AgentArts 推理由 A 实现，React 交互由 C 实现。已提供高德地图、和风天气及本地地点规则适配器，集成分支已通过真实高德地点/路线及和风逐日预报联调。AgentArts 正式端点待部署，行程工具只核验输入事实。
 
 第五阶段新增 WF_Replan v0.1.0 离线适配及独立重规划评估工具，使用显式 simulation fixtures；不新增公开 API，不更改 SQLite v2 或既有确认门槛。运行命令、字段映射、候选支持资料和返程/固定活动未决语义见 [本地适配说明](../docs/wf_replan_adapter_notes.md)。
 
@@ -13,6 +13,31 @@ Python 3.11、FastAPI、标准库 SQLite。提供预算与约束工具，以及�
 配置示例见 `.env.example`；启动时自动读取被 Git 忽略的 `backend/.env`，已有进程环境变量优先。示例文件不能填写真实凭据。外部 Key 不得传入 React，开发联调由 C 的本机服务代理在服务端注入工具密钥，不能使用 `VITE_` 变量打包密钥。未配置密钥或本地规则、服务超时/失败、缺字段、规则过期、超出预报日期范围均返回结构化 UNKNOWN；生产代码没有自动模拟数据模式。测试通过注入 MockTransport 标记 `simulated`，不会连接真实付费服务。
 
 规则知识库由 `TRAVELGUARD_RULES_PATH` 指向维护方提供的 JSON；未配置不会读取或改动 C 的 `data/`。规则覆盖完整访问时段、采集时间不超过 7 日且带真实来源和核实标记时才输出可用事实，预约规则永远不代表个人预约成功。路线只返回查询时刻参考；缺少步行时间、费用保持 `null`。天气只查询中国时区今天起 7 日内的逐日预报，使用和风 Daily Forecast v1；风险为本地阈值筛选，未接入气象预警。详情及局限见契约。
+
+## AgentArts 正式接口准备
+
+当前可在 B 端检查配置，待部署后可显式发起一次联调请求。单目的地初始推荐和重规划已接入可选的服务端调用，默认使用规则推荐。
+
+| 环境变量 | 取值 |
+| --- | --- |
+| `TRAVELGUARD_AGENTARTS_ENABLED` | 默认 `false`。实测发布端点的回包载体后，再设为 `true` 启用两条单目的地路由 |
+| `TRAVELGUARD_AGENTARTS_ENDPOINT` | 西南-贵阳一部署后的 HTTPS 服务地址，填写域名和可选端口 |
+| `TRAVELGUARD_AGENTARTS_RUNTIME_NAME` | 部署详情或调用路径中的运行时名称 |
+| `TRAVELGUARD_AGENTARTS_API_KEY` | API Key 入站鉴权的原始密钥，仅由 B 端安全配置提供 |
+| `TRAVELGUARD_AGENTARTS_TIMEOUT_SECONDS` | 可选，默认 90 秒，连接等待最多 5 秒 |
+
+在 `backend/` 中运行配置检查。第二条命令需要已批准的部署和调用额度，输入须为经授权用于联调的结构化 JSON。
+
+~~~powershell
+.\.venv\Scripts\python.exe -m app.agentarts_client
+.\.venv\Scripts\python.exe -m app.agentarts_client --request .\integration-request.json
+~~~
+
+客户端以发布模式向运行时发送 `POST /runtimes/{runtime_name}/invocations`，携带独立的会话 ID、追踪 ID 和 Bearer 入站凭据。`query` 是含 `intent`（`plan` 或 `replan`）及 `request_id` 的完整 JSON 字符串。探测只输出 HTTP 状态、类型、字节数和追踪 ID。解析器检查任务结束事件和结构化候选，已用合成事件测试多智能体结束节点的 `message.data.text`。该字段能否承载正式冻结版本的完整结果，需要发布端点的脱敏响应实样确认。 [华为云单/多智能体调用说明](https://support.huaweicloud.com/bestpractice-agentarts/agentarts_06_0021.html) · [响应事件说明](https://support.huaweicloud.com/api-agentarts/agentarts_07_0056.html)
+
+启用后，两条单目的地路由将 B 已核实的候选日程、路线和费用估算作为 A 的资料。重规划还会传送正式快照、已核实有效异常和修订号，原始证据引用替换为本次请求内的别名。A 的候选只能匹配这些完整日程，B 按原有路线、费用、事实和历史重新核验。费用覆盖或其他证据存疑时继续返回原规则结果。详细路由和数据状态见 [API 契约](../docs/api_contract.md)。
+
+A 端的 MaaS 模型 API Key 配在 AgentArts。若后续接入 A 调 B 工具，B 另行提供平台可达的 HTTPS 工具入口及 `X-Tool-Key`。单向验证 B 调 A 时，B 本地可出站即可。
 
 ## 本地运行
 

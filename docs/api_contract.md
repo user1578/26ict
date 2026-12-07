@@ -2,7 +2,7 @@
 
 状态：**供 A、B、C 联调确认的草案**，尚未经 A、C 共同确认，不作为已冻结的稳定版本。以本分支实际 `/openapi.json` 及 `backend/app/*schemas.py` 为字段定义；本文解释业务语义。保留既有预算、校验与旅行状态接口，不开发 A 的工作流或 C 的页面。
 
-第五阶段的 WF_Replan 离线适配与评估原型见 [适配说明](wf_replan_adapter_notes.md)，属于独立开发工具，不新增正式公开 API，不改变本文既有 schema v2、草案、锁定或 PASS 确认语义；AgentArts 平台接口尚未接入。
+第五阶段的 WF_Replan 离线适配与评估入口见 [适配说明](wf_replan_adapter_notes.md)。B 调 `TravelGuard_Main` 的开关、服务端配置和单次探测见 [AgentArts 正式接口准备](../backend/README.md#agentarts-正式接口准备)。已实现计划与重规划候选转换，发布运行时的响应载体待实测。
 
 ## 1. 调用与认证
 
@@ -452,7 +452,14 @@ P6 与 `origin/cmx/frontend@1eaae97` 的只读核对结果如下（前端尚未�
 
 `other_costs_cny` 为地图/票价以外的整团费用估算，null 表示未知，不能自动当作0。市内游览从目的地抵达点及用户约定时间开始；不查询或虚构跨城车票与住宿订单。日期支持连续1至7日，均衡/室内候选每日默认两项90分钟游览，轻松候选每日一项；下午安排留出用餐间隔，游览18:00前结束；缺少足够地点时明确标注日期覆盖不足。
 
-响应包括 `generator: rules-v1`、`agentarts_connected: false`、原始 `input`、真实搜索的 `places/searches`、抵达/返程点候选、`candidates` 及用于既有创建接口的 `trip_request` 公共字段。每个候选包含完整 `TravelPlan`、逐活动的地点/天气/规则、全部路段三种方式的结果、已知费用小计/费用完整性/预算余量、排序原因/取舍/待核实事项及核验结果。费用未知不置0，步行/交通总时长不完整时为 null。票价及交通费用按人数计算，其他费用输入按整团计算。
+响应包括 `generator: rules-v1`、`agentarts_connected`、原始 `input`、真实搜索的 `places/searches`、抵达/返程点候选、`candidates` 及用于既有创建接口的 `trip_request` 公共字段。每个候选包含完整 `TravelPlan`、逐活动的地点/天气/规则、全部路段的结果、已知费用小计、费用完整性、预算余量、排序原因、取舍、待核实事项与核验结果。费用未知时保持空值，步行或交通总时长缺项时为 `null`。票价及交通费用按人数计算，其他费用输入按整团计算。
+
+### 单目的地推荐的 AgentArts 接入
+
+- `POST /api/recommendations` 和 `POST /api/trips/{trip_id}/recommendations` 在启用服务端开关且资料齐备时，分别发起一次 `plan` 或 `replan`。`POST /api/journeys/recommendations` 继续生成跨城规则推荐。正常推荐沿用原有 `X-Tool-Key` 鉴权。重规划请求中的人数应与已记录人数一致。
+- A 应回传 `travelguard.plan.v1` 或 `travelguard.replan.v1`、对应工作流名、`request_id` 和独立的 `options[].plan`。重规划结果还须匹配 `trip_id`、`base_version`、`event_revision`、`history_revision`、当前有效异常和锁定活动集合。B 按 POI、活动时段及已有活动稳定 ID 匹配 A 的日程，并重算来自自身资料的费用、检查硬约束及跨版本历史。首段到达交通由 B 按候选实际金额入账，A 的预算筛选采用所供候选中该费用的保守上限。A 结果没有业务写权限。
+- 接受 A 排序结果时，B 返回 `agentarts_connected: true`、`agentarts_status: validated` 及候选 `agentarts_option_id`。其余场景返回规则结果，启用时同时提供失败或待核验状态。准备阶段的证据检查会跳过模拟、来源不足或未核实的异常。涉及已有付款但重叠费用仍待对账的结果保持 UNKNOWN。
+- `generator: rules-v1` 仍是 React 的缓存格式识别字段。正式更新继续使用原有草案与确认接口，要求用户明确确认、B 确定性核验 PASS 且版本和修订未变。
 
 排序先比较必要核验状态，再比较共同评分：步行分钟×0.7 + 交通分钟×0.2 + 已知人民币费用×0.03 + 每处户外天气风险30分。候选生成与交通方式选择分别偏向均衡、减少游览负担及室内推断；先排除已知步行超限和未允许方式，再按真实路段估算搜索附近景点组合。仅在实际总步行严格更少时使用“少步行”标签，相同行程与交通合并，不能凑数。有限方案排序不构成全局最优证明；室内分类推断不能当作核实的安全保证。
 

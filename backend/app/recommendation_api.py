@@ -1,7 +1,8 @@
-"""Read-only planning boundary, replaceable by a future AgentArts planner."""
+"""Read-only planning boundary with an optional AgentArts call."""
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .amap_adapter import AmapAdapter
+from .agentarts_planning import recommend_with_agentarts
 from .qweather_adapter import QWeatherAdapter
 from .place_rules import LocalRuleStore
 from .external_api import HTTP
@@ -34,7 +35,7 @@ def guide(body: GuideRequest, engine: Engine):
 
 @router.post('/api/recommendations')
 def recommend(body: RecommendationInput, engine: Engine):
-    return engine.recommend(body)
+    return recommend_with_agentarts(body, engine.recommend(body))
 
 
 @router.post('/api/journeys/recommendations')
@@ -46,9 +47,10 @@ def recommend_multi_city(body: JourneyInput, engine: Engine):
 def replan(trip_id: PathId, body: RecommendationInput, state: Store, engine: Engine):
     trip = TripView.model_validate(state.get_trip(trip_id))
     if (trip.city != body.city or trip.start_date != body.start_date or trip.end_date != body.end_date
+            or (trip.party_size is not None and trip.party_size != body.party_size)
             or trip.constraints.budget_cny != body.budget_cny
             or trip.constraints.max_walking_minutes_per_leg != body.max_walking_minutes_per_leg
             or trip.constraints.return_deadline is None
             or trip.constraints.return_deadline.isoformat() != stamp(body.end_date,body.return_time).isoformat()):
         raise HTTPException(409, detail={'code':'planning_context_conflict','message':'旅行与规划输入不一致，不能更改正式约束'})
-    return engine.recommend(body, trip)
+    return recommend_with_agentarts(body, engine.recommend(body, trip), trip=trip, store=state)
