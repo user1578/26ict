@@ -13,7 +13,7 @@ from .logic import calculate_budget
 from .schemas import Status
 from .travel_schemas import (
     ConfirmDraft, CreateDraft, CreateTrip, DraftView, EventFacts, EventView,
-    LockActivities, PutEvent, TravelPlan, TripConstraints, TripPreferences, VersionView,
+    LockActivities, PutEvent, RevisionTokens, TravelPlan, TripConstraints, TripPreferences, TripView, VersionView,
 )
 from .travel_validation import budget_input, validate_snapshot
 
@@ -215,6 +215,17 @@ class TravelStore:
     def get_trip(self, trip_id):
         with self.transaction() as db:
             return self._view(db, trip_id)
+
+    def validate_recommendation_plans(self, snapshot: TripView, plans: list[TravelPlan]):
+        tokens = RevisionTokens(
+            base_version=snapshot.current_version,
+            event_revision=snapshot.event_revision,
+            history_revision=snapshot.history_revision,
+        )
+        with self.transaction() as db:
+            trip = self._trip(db, snapshot.trip_id)
+            self._check_tokens(trip, tokens)
+            return [self._evaluate(db, trip, plan) for plan in plans]
 
     def get_versions(self, trip_id):
         with self.transaction() as db:
