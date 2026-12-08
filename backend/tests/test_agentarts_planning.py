@@ -153,6 +153,7 @@ def test_existing_plan_route_uses_grounded_agentarts_selection_and_b_budget(clie
         activities_by_poi = {a["poi_id"]: a for a in query["optional_activities"]}
         assert "weather_evidence_ref" not in activities_by_poi["museum"]
         assert query["evidence"][activities_by_poi["garden"]["weather_evidence_ref"]] == {
+            "activity_id": activities_by_poi["garden"]["activity_id"],
             "data_type": "real", "kind": "weather", "verification_status": "source_reported", "data": forecast,
         }
         proposal = deepcopy(second["plan"])
@@ -284,6 +285,10 @@ def test_replan_only_uses_matching_current_snapshot_without_writes(client, monke
     base = setup_replan(client)
     store = app.state.travel_store
     initial = store.get_trip("test-trip")
+    forecast = {"on_date": DAY, "conditions": ["小雨"], "risk_check": "PASS", "risk_factors": []}
+    base["days"][0]["weather"] = {
+        "status": "PASS", "evidence": mock_evidence("weather"), "data": forecast,
+    }
     if scenario == "uncertain_ledger":
         base["cost_complete"] = False
         base["validation"]["overall"] = "UNKNOWN"
@@ -294,6 +299,9 @@ def test_replan_only_uses_matching_current_snapshot_without_writes(client, monke
         assert [query["formal_version"], query["event_revision"], query["history_revision"]] == [1, 1, 0]
         assert query["locked_activity_ids"] == ["keep"]
         assert [event["event_id"] for event in query["active_events"]] == ["delay"]
+        assert query["evidence"]["weather:keep"]["activity_id"] == "keep"
+        assert query["evidence"]["weather:keep"]["data"] == forecast
+        assert query["replaceable_planned_charge_ids"] == ["estimate-recommendation"]
         assert "mock:verified-delay" not in json.dumps(query)
         assert "mock:ticket" not in json.dumps(query)
         before = query["current_plan"]

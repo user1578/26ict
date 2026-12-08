@@ -78,6 +78,7 @@ def _build_query(
     old_charges = {charge.id: charge for charge in plan_before.charges} if plan_before else {}
     facts, routes, evidence = {}, {}, {}
     charges = {}
+    retained_planned_charge_ids = set()
     arrival_costs = []
 
     def proof(kind: str, key: str) -> str:
@@ -93,7 +94,8 @@ def _build_query(
         for a in plan.activities:
             day = day_by_id[a.id]
             key = _activity_slot(a)
-            if a.id in previous and _activity_slot(previous[a.id]) == key:
+            retained = a.id in previous and _activity_slot(previous[a.id]) == key
+            if retained:
                 source_id = a.id
             else:
                 if key not in facts:
@@ -105,12 +107,13 @@ def _build_query(
                         "cost_cny": format(cost, ".2f"), "opening_evidence_ref": proof("opening", source_id),
                         "cost_evidence_ref": proof("cost", source_id),
                     }
-                    weather = day.get("weather")
-                    if weather and weather.get("data") is not None:
-                        forecast_ref = proof("weather", source_id)
-                        evidence[forecast_ref]["data"] = weather["data"]
-                        facts[key]["weather_evidence_ref"] = forecast_ref
                 source_id = facts[key]["id"]
+            weather = day.get("weather")
+            if weather and weather.get("data") is not None:
+                forecast_ref = proof("weather", source_id)
+                evidence[forecast_ref].update(activity_id=source_id, data=weather["data"])
+                if not retained:
+                    facts[key]["weather_evidence_ref"] = forecast_ref
             if last_id is not None and (last_id, source_id) not in routes:
                 key = f"leg-{len(routes) + 1}"
                 routes[last_id, source_id] = {
@@ -130,12 +133,16 @@ def _build_query(
         if plan_before:
             # Each B-derived estimate is a separate allowed charge; B rechecks the full final ledger.
             for charge in plan.charges:
-                if charge.status == "planned" and charge != old_charges.get(charge.id):
-                    key = f"b-cost-{profile_number}-{len(charges) + 1}"
-                    charges[key] = {
-                        "id": key, "status": "planned", "amount_cny": format(charge.amount_cny, ".2f"),
-                        "cost_evidence_ref": proof("cost", key),
-                    }
+                if charge.status != "planned":
+                    continue
+                if charge == old_charges.get(charge.id):
+                    retained_planned_charge_ids.add(charge.id)
+                    continue
+                key = f"b-cost-{profile_number}-{len(charges) + 1}"
+                charges[key] = {
+                    "id": key, "status": "planned", "amount_cny": format(charge.amount_cny, ".2f"),
+                    "cost_evidence_ref": proof("cost", key),
+                }
 
     query = {
         "intent": "replan" if trip else "plan", "request_id": uuid4().hex, "data_mode": "real",
@@ -161,6 +168,10 @@ def _build_query(
             history_revision=trip.history_revision, locked_activity_ids=trip.locked_activity_ids,
             fixed_activity_ids=[], current_plan=before, active_events=events,
             available_activities=list(facts.values()), planned_charge_options=list(charges.values()),
+            replaceable_planned_charge_ids=[
+                charge.id for charge in plan_before.charges
+                if charge.status == "planned" and charge.id not in retained_planned_charge_ids
+            ],
         )
     else:
         query.update(
