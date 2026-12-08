@@ -13,6 +13,10 @@ _ERROR_FIELDS = ("error", "error_code", "error_msg", "error_message")
 _WORKFLOW_SCHEMAS = {"WF_PlanPipeline": "travelguard.plan.v1", "WF_Replan": "travelguard.replan.v1"}
 
 
+class AgentArtsExecutionError(AgentArtsError):
+    """The provider explicitly reported an unsuccessful or interrupted execution."""
+
+
 def parse_agentarts_response(content_type: str, body: bytes) -> dict:
     """Require a completed execution and the application-defined result field."""
     media_type = content_type.split(";", 1)[0].strip().lower()
@@ -28,7 +32,7 @@ def parse_agentarts_response(content_type: str, body: bytes) -> dict:
     if media_type == "application/json":
         response = _json_object(decoded)
         if _has_error(response):
-            raise AgentArtsError("AgentArts 应用执行失败")
+            raise AgentArtsExecutionError("AgentArts 应用执行失败")
         raise AgentArtsError("AgentArts JSON 响应缺少完整的执行事件")
 
     result_json, workflow = _completed_output(decoded)
@@ -97,7 +101,7 @@ def _completed_output(text: str) -> tuple[str, str | None]:
     for event in _stream_events(text):
         kind = event["event"]
         if kind in _FAILURE_EVENTS or _has_error(event):
-            raise AgentArtsError("AgentArts 应用执行失败、已终止或等待输入")
+            raise AgentArtsExecutionError("AgentArts 应用执行失败、已终止或等待输入")
         if final is not None:
             if ended or kind != "end":
                 raise AgentArtsError("AgentArts 响应结束事件顺序无效")

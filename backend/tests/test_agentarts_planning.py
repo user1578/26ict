@@ -193,6 +193,44 @@ def test_unusable_a_candidate_uses_rules_fallback(client, monkeypatch, failure):
     assert response.json()["candidates"] == [base]
 
 
+def test_published_execution_error_keeps_rules_and_trace(client, monkeypatch):
+    base = candidate(activity("rule-one", "museum", "10:00", "11:00"))
+    provide_rules(rule_bundle(base))
+
+    def respond(request):
+        query = json.loads(json.loads(request.content)["query"])
+        events = (
+            {"event": "task_start", "conversation_id": "test", "data": {"executionId": "fixture"}},
+            {"event": "workflow_start", "data": {"workflow_name": "WF_Plan"}},
+            {"event": "message", "data": {
+                "node_type": "End", "node_id": "legacy-end", "workflow_name": "WF_Plan",
+                "text": json.dumps(upstream_batch(query, base["plan"])),
+            }},
+            {"event": "error", "data": {
+                "code": "101563", "error_code": "AgentArts.101563", "error_msg": "LLM streaming output error",
+                "message": "private upstream details",
+            }},
+            {"event": "end"},
+        )
+        content = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=content)
+
+    transport = httpx.MockTransport(respond)
+
+    def invoke(settings, query):
+        return invoke_agentarts(settings, query, transport=transport)
+
+    monkeypatch.setattr(agentarts_planning, "invoke_agentarts", invoke)
+    response = client.post("/api/recommendations", json=INPUT)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["agentarts_status"] == "execution_failed"
+    assert body["agentarts_connected"] is False
+    assert body["agentarts_trace_id"]
+    assert body["candidates"] == [base]
+    assert "private upstream details" not in response.text
+
+
 def test_simulated_evidence_does_not_trigger_a_paid_request(client, monkeypatch):
     base = candidate(activity("rule-one", "museum", "10:00", "11:00"))
     base["days"][0]["rules"]["evidence"]["data_type"] = "simulated"

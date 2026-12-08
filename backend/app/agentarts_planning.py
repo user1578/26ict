@@ -8,7 +8,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from .agentarts_client import AgentArtsError, AgentArtsSettings, invoke_agentarts
-from .agentarts_response import parse_agentarts_response
+from .agentarts_response import AgentArtsExecutionError, parse_agentarts_response
 from .logic import calculate_budget
 from .recommendations import RecommendationInput, stamp
 from .schemas import Status
@@ -281,12 +281,15 @@ def recommend_with_agentarts(
     query = _build_query(body, base, rows, trip, constraints)
     matched = []
     trace_id = None
+    fallback_status = "no_usable_candidate"
     try:
         invocation = invoke_agentarts(settings, query)
         trace_id = invocation.trace_id
         batch = parse_agentarts_response(invocation.content_type, invocation.body)
         if _matches_request(batch, query):
             matched = _match_proposals(batch, rows, trip, query)
+    except AgentArtsExecutionError:
+        fallback_status = "execution_failed"
     except AgentArtsError:
         pass
 
@@ -318,7 +321,7 @@ def recommend_with_agentarts(
         })
 
     if not converted:
-        status = "needs_verification" if matched else "no_usable_candidate"
+        status = "needs_verification" if matched else fallback_status
         return {**base, "agentarts_status": status, "agentarts_trace_id": trace_id}
     # The generator field is also C's local-storage format discriminator.
     return {
