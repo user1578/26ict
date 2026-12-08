@@ -20,6 +20,7 @@ INTENTS = [
     ('{"intent":["plan"]}', 1),
     ('["plan"]', 1),
     ('plan', 1),
+    ('[' * 1500 + ']' * 1500, 1),
 ])
 def test_routes_only_the_current_top_level_intent(content, expected):
     args = {

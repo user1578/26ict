@@ -140,12 +140,21 @@ def provide_rules(bundle):
 def test_existing_plan_route_uses_grounded_agentarts_selection_and_b_budget(client, monkeypatch):
     first = candidate(activity("rule-one", "museum", "10:00", "11:00"))
     second = candidate(activity("rule-two", "garden", "11:00", "12:00"))
+    forecast = {"on_date": DAY, "conditions": ["小雨"], "risk_check": "PASS", "risk_factors": []}
+    second["days"][0]["weather"] = {
+        "status": "PASS", "evidence": mock_evidence("weather"), "data": forecast,
+    }
     provide_rules(rule_bundle(first, second))
 
     def handler(query):
         assert query["intent"] == "plan" and query["data_mode"] == "real"
         assert {a["poi_id"] for a in query["optional_activities"]} == {"museum", "garden"}
         assert all(a["opening_evidence_ref"] in query["evidence"] for a in query["optional_activities"])
+        activities_by_poi = {a["poi_id"]: a for a in query["optional_activities"]}
+        assert "weather_evidence_ref" not in activities_by_poi["museum"]
+        assert query["evidence"][activities_by_poi["garden"]["weather_evidence_ref"]] == {
+            "data_type": "real", "kind": "weather", "verification_status": "source_reported", "data": forecast,
+        }
         proposal = deepcopy(second["plan"])
         proposal["activities"][0]["id"] = "candidate:opt-1:1"
         proposal["activity_evidence"] = {"candidate:opt-1:1": "untrusted-upstream-ref"}

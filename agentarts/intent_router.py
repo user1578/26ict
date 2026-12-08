@@ -23,7 +23,7 @@ def main(args: dict) -> dict:
         return result
     try:
         request = json.loads(content, object_pairs_hook=unique_object)
-    except (ValueError, RecursionError):
+    except (ValueError, RuntimeError):
         return result
     intent = request.get("intent") if isinstance(request, dict) else None
     if not isinstance(intent, str) or intent not in workflows:

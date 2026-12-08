@@ -105,6 +105,11 @@ def _build_query(
                         "cost_cny": format(cost, ".2f"), "opening_evidence_ref": proof("opening", source_id),
                         "cost_evidence_ref": proof("cost", source_id),
                     }
+                    weather = day.get("weather")
+                    if weather and weather.get("data") is not None:
+                        forecast_ref = proof("weather", source_id)
+                        evidence[forecast_ref]["data"] = weather["data"]
+                        facts[key]["weather_evidence_ref"] = forecast_ref
                 source_id = facts[key]["id"]
             if last_id is not None and (last_id, source_id) not in routes:
                 key = f"leg-{len(routes) + 1}"
