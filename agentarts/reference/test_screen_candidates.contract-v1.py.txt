@@ -1,0 +1,192 @@
+import json
+
+import pytest
+
+from screen_candidates import main
+
+
+DAY = '2027-01-16'
+
+
+def stamp(time, day=DAY):
+    return f'{day}T{time}:00+08:00'
+
+
+def evidence(kind='simulated'):
+    return {'data_type': kind, 'verification_status': 'verified', 'source_ref': 'fixture:screen'}
+
+
+def visit(visit_id, poi_id, fee, *, start='10:00', end='11:00', day=DAY, stop='wh', existing=None):
+    proof = evidence()
+    return {
+        'visit_id': visit_id, 'poi_id': poi_id, 'name': visit_id, 'stop_id': stop,
+        'start_at': stamp(start, day), 'end_at': stamp(end, day),
+        'activity_id': existing, 'opening_status': 'confirmed_open',
+        'booking_required': False, 'booking_status': 'unknown',
+        'weather_status': 'NOT_APPLICABLE', 'weather_required': False, 'cost_cny': fee,
+        'evidence': {'place': proof.copy(), 'rules': proof.copy(), 'cost': proof.copy()},
+    }
+
+
+def leg(leg_id, origin, destination, fee, *, start='11:00', end='11:30', day=DAY, mode='walking'):
+    proof = evidence()
+    return {
+        'leg_id': leg_id, 'from_id': origin, 'to_id': destination, 'mode': mode,
+        'departure_at': stamp(start, day), 'arrival_at': stamp(end, day),
+        'walking_minutes': 10, 'cost_cny': fee,
+        'evidence': {'route': proof.copy(), 'cost': proof.copy()},
+    }
+
+
+def request(visits, legs, *, budget='100.00', deadline=None):
+    return {
+        'contract_version': '1.0', 'operation': 'plan', 'data_mode': 'simulation', 'request_id': 'audit',
+        'journey': {'origin': {'name': '武汉'}, 'start_date': DAY, 'end_date': DAY, 'party_size': 2,
+                    'stops': [{'stop_id': 'wh', 'city': '武汉', 'days': 1}], 'round_trip': bool(deadline)},
+        'constraints': {'budget_cny': budget, 'allowed_modes': ['walking', 'rail'],
+                        'return_deadline': deadline, 'return_station_id': 'station' if deadline else None,
+                        'max_walking_minutes_per_leg': 20},
+        'facts': {'visits': visits, 'legs': legs},
+    }
+
+
+def choice(visits, legs, reason='保留有证据的安排'):
+    return {'visit_ids': visits, 'leg_ids': legs, 'reason': reason}
+
+
+def screen(query, *options):
+    output = main({'query': json.dumps(query), 'proposal': json.dumps({'options': options})})
+    return json.loads(output['result_json'])
+
+
+def test_budget_and_route_status_are_bound_to_each_candidate():
+    visits = [visit('a', 'poi-a', '35.00'), visit('b', 'poi-b', '115.00'), visit('c', 'poi-c', '15.00')]
+    arrivals = [leg(f'to-{key}', 'origin', key, fee, start='09:00', end='09:30')
+                for key, fee in [('a', '5.00'), ('b', '5.00'), ('c', None)]]
+    reply = screen(request(visits, arrivals), *(choice([key], [f'to-{key}']) for key in 'abc'))
+
+    assert [option['screening']['overall'] for option in reply['options']] == ['PASS', 'FAIL', 'UNKNOWN']
+    assert [option['budget']['conservative_total_cny'] for option in reply['options']] == ['40.00', '120.00', None]
+    assert reply['recommended_option_id'] == reply['options'][0]['option_id']
+
+
+def test_arrival_equal_to_station_deadline_passes_and_legs_stay_separate():
+    visits = [visit('museum', 'poi-museum', '0.00')]
+    legs = [leg('start', 'origin', 'museum', '0.00', start='09:00', end='09:30'),
+            leg('return', 'museum', 'station', '0.00', start='15:45', end='16:15')]
+    option, = screen(request(visits, legs, deadline=stamp('16:15')),
+                     choice(['museum'], ['start', 'return']))['options']
+
+    assert option['screening']['overall'] == 'PASS'
+    assert option['plan']['arrival_at_return_station'] == stamp('16:15')
+    assert [item['id'] for item in option['plan']['activities']] == ['candidate:museum']
+    assert [item['leg_id'] for item in option['legs']] == ['start', 'return']
+    assert option['new_activities'] == [{'candidate_id': 'museum', 'plan_activity_id': 'candidate:museum',
+                                         'poi_id': 'poi-museum'}]
+
+
+def test_actual_mode_does_not_accept_simulated_evidence_as_verified():
+    visit_a = visit('a', 'poi-a', '0.00')
+    query = request([visit_a], [leg('start', 'origin', 'a', '0.00', start='09:00', end='09:30')])
+    query['data_mode'] = 'real'
+    option, = screen(query, choice(['a'], ['start']))['options']
+
+    assert option['screening']['overall'] == 'UNKNOWN'
+    assert option['plan']['activities'][0]['opening_status'] == 'unknown'
+    assert option['plan']['activity_evidence'] == {}
+
+
+def test_two_ordered_stops_and_dates_keep_intercity_leg():
+    second_day = '2027-01-17'
+    visits = [visit('a', 'poi-a', '0.00'), visit('b', 'poi-b', '2.00', day=second_day, stop='cs')]
+    legs = [leg('start', 'origin', 'a', '1.00', start='09:00', end='09:30'),
+            leg('rail', 'a', 'b', '10.00', start='07:00', end='09:30', day=second_day, mode='rail')]
+    query = request(visits, legs)
+    query['journey']['end_date'] = second_day
+    query['journey']['stops'].append({'stop_id': 'cs', 'city': '长沙', 'days': 1})
+
+    option, = screen(query, choice(['a', 'b'], ['start', 'rail']))['options']
+
+    assert option['screening']['overall'] == 'PASS'
+    assert [day['date'] for day in option['days']] == [DAY, second_day]
+    assert option['legs'][1]['mode'] == 'rail'
+    assert option['budget']['conservative_total_cny'] == '13.00'
+
+
+def replan_query():
+    visits = [visit('fixed', 'poi-fixed', '0.00', existing='A1'),
+              visit('replace', 'poi-new', '25.00', start='13:00', end='14:00'),
+              visit('late', 'poi-late', '0.00', start='14:30', end='15:00', existing='A4')]
+    legs = [leg('start', 'origin', 'fixed', '0.00', start='09:00', end='09:30'),
+            leg('mid', 'fixed', 'replace', '4.00'),
+            leg('next', 'replace', 'late', '0.00', start='14:00', end='14:25'),
+            leg('last', 'late', 'station', '12.00', start='15:00', end='16:00')]
+    query = request(visits, legs, deadline=stamp('16:00'))
+    query['operation'] = 'replan'
+    old_activities = [
+        {'id': 'A1', 'poi_id': 'poi-fixed', 'start_at': stamp('10:00'), 'end_at': stamp('11:00'),
+         'opening_status': 'confirmed_open', 'booking_required': False, 'booking_status': 'unknown',
+         'transport_minutes_from_previous': None, 'walking_minutes_from_previous': None},
+        {'id': 'A2', 'poi_id': 'poi-closed', 'start_at': stamp('12:00'), 'end_at': stamp('13:00')},
+        {'id': 'A4', 'poi_id': 'poi-late', 'start_at': stamp('14:00'), 'end_at': stamp('14:30')},
+    ]
+    query['state'] = {
+        'trip_id': 'trip-test', 'current_version': 4, 'event_revision': 6, 'history_revision': 2,
+        'locked_activity_ids': ['A1'], 'active_events': [
+            {'event_id': 'E1', 'kind': 'poi_closed', 'poi_id': 'poi-closed', 'effective_at': stamp('11:59'),
+             'active': True, 'verification_status': 'verified'},
+            {'event_id': 'E2', 'kind': 'train_delay', 'activity_id': 'A4', 'earliest_start_at': stamp('14:30'),
+             'active': True, 'verification_status': 'verified'},
+        ],
+        'plan': {'activities': old_activities,
+                 'charges': [{'id': 'old-planned', 'amount_cny': '60.00', 'status': 'planned'},
+                             {'id': 'paid', 'amount_cny': '20.00', 'status': 'paid'}],
+                 'refunds': [{'id': 'pending', 'amount_cny': '5.00', 'status': 'pending'}],
+                 'activity_evidence': {'A1': 'fixture:screen'}, 'financial_evidence': {'paid': 'fixture:receipt'}},
+    }
+    return query
+
+
+def test_replan_keeps_revision_and_financial_facts_and_recomputes_delta():
+    query = replan_query()
+    reply = screen(query, choice(['fixed', 'replace', 'late'], ['start', 'mid', 'next', 'last']))
+    option, = reply['options']
+
+    assert option['screening']['overall'] == 'PASS'
+    assert option['budget']['conservative_total_cny'] == '61.00'
+    assert option['budget']['delta_cny'] == '-19.00'
+    assert reply['baseline'] == {'trip_id': 'trip-test', 'base_version': 4, 'event_revision': 6,
+                                 'history_revision': 2, 'handled_event_ids': ['E1', 'E2']}
+    assert option['plan']['charges'][0] == {'id': 'paid', 'amount_cny': '20.00', 'status': 'paid'}
+    assert option['plan']['refunds'] == query['state']['plan']['refunds']
+    assert option['changes'] == {'kept': ['A1'], 'adjusted': ['A4'], 'removed': ['A2'],
+                                  'added': ['candidate:replace']}
+
+
+def test_replan_rejects_unmapped_event_and_ignores_model_claims():
+    query = replan_query()
+    query['state']['active_events'][1]['kind'] = 'transport_disruption'
+    reply = screen(query, {'visit_ids': ['fixed'], 'leg_ids': ['start'], 'reason': 'ok', 'budget_cny': '0.00'})
+
+    assert reply['status'] == 'invalid_request'
+    assert reply['options'] == []
+    assert reply['error']['code'] == 'unsupported_event_kind'
+
+
+@pytest.mark.parametrize('mutate, expected', [
+    (lambda q: q['state']['active_events'][1].update(verification_status='unverified'), 'UNKNOWN'),
+    (lambda q: q['state']['active_events'][1].update(earliest_start_at=stamp('14:45')), 'FAIL'),
+])
+def test_replan_considers_each_active_event(mutate, expected):
+    query = replan_query()
+    mutate(query)
+    option, = screen(query, choice(['fixed', 'replace', 'late'], ['start', 'mid', 'next', 'last']))['options']
+
+    assert option['screening']['overall'] == expected
+
+
+def test_rejects_blank_activity_ids_in_candidate_as_a_structured_error():
+    reply = screen(request([], []), choice([None], []))
+
+    assert reply['options'] == []
+    assert reply['status'] == 'invalid_model_output'
