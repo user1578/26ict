@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { AgentArtsIntegration } from './components/AgentArtsIntegration.tsx'
 import { RecommendationPanel } from './components/RecommendationPanel.tsx'
 import { recommend, readPlanning, savePlanning, type PlanningBundle, type PlanningInput, type Recommendation, type Place } from './services/recommendations.ts'
 import { registerPlaces } from './services/dataset.ts'
@@ -401,6 +402,7 @@ export default function App() {
     pendingDrafts[0] ??
     null
   const hasDock = pendingDrafts.length > 0
+  const showAgentArts = new URLSearchParams(window.location.search).get('agentarts') === 'demo'
 
   return (
     <div className={`app ${hasDock ? 'has-dock' : ''}`}>
@@ -416,6 +418,8 @@ export default function App() {
         onOpenSignal={() => setSheet('signal')}
         onReset={handleReset}
       />
+
+      {showAgentArts && <AgentArtsIntegration />}
 
       {notice && (
         <div className="notice-bar" role="status">

@@ -1,0 +1,65 @@
+{
+  "data_mode": "simulation",
+  "intent": "连续异常重规划",
+  "request": "仅对现行行程 v1 生成应急候选。请纳入 E1、E2 两个有效异常，保护已预约的 A1，未获得变更授权。保留硬性返程截止，不自动确认或修改正式行程。",
+  "trip_id": "simulation-wuhan-replan",
+  "formal_version": "v1",
+  "event_revision": 2,
+  "history_revision": 0,
+  "constraints": {
+    "budget_remaining_cny": "220.00",
+    "return_station_id": "station",
+    "return_deadline": "2026-11-28T16:15:00+08:00",
+    "return_deadline_kind": "station_arrival",
+    "return_deadline_hard": true,
+    "max_walking_minutes_per_leg": 20,
+    "fixed_activity_ids": ["A1"],
+    "user_authorizations": []
+  },
+  "current_plan": {
+    "activities": [
+      {
+        "activity_id": "A1",
+        "name": "博物馆参观（模拟）",
+        "start_time": "2026-11-28T10:00:00+08:00",
+        "end_time": "2026-11-28T11:30:00+08:00",
+        "fixed": true
+      },
+      {
+        "activity_id": "A2",
+        "name": "江边展馆（模拟）",
+        "start_time": "2026-11-28T14:00:00+08:00",
+        "end_time": "2026-11-28T15:30:00+08:00",
+        "fixed": false
+      }
+    ],
+    "arrival_at_return_station": "2026-11-28T16:10:00+08:00"
+  },
+  "active_events": [
+    {
+      "event_id": "E1",
+      "event_type": "poi_closed",
+      "activity_id": "A2",
+      "status": "active",
+      "verification_status": "verified",
+      "severity": "high",
+      "confidence": "1.0",
+      "start_time": "2026-11-28T13:00:00+08:00",
+      "end_time": "2026-11-28T17:00:00+08:00",
+      "description": "模拟展馆闭馆，A2 无法执行"
+    },
+    {
+      "event_id": "E2",
+      "event_type": "transport_disruption",
+      "status": "active",
+      "verification_status": "verified",
+      "severity": "high",
+      "confidence": "1.0",
+      "start_time": "2026-11-28T15:00:00+08:00",
+      "end_time": "2026-11-28T17:00:00+08:00",
+      "description": "模拟交通受阻，原 A2 至返程车站路线增加 25 分钟"
+    }
+  ],
+  "candidate_activities": [],
+  "travel_legs": []
+}
