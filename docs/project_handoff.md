@@ -52,7 +52,7 @@ TravelGuard_Main 已提交私有版本 **v0.2.5-ab**，正式运行时 **travelg
 
 WF_Budget 和 WF_Verify 均为 v0.2.0-batch。总控当前按提示词识别明确意图，独立的 WF_IntentRouter v0.1.0-ab 尚未接入。恢复时核对总控只指向 WF_PlanPipeline 和 WF_Replan，并在两条运行轨迹确认预算、约束节点均执行。
 
-控制台支持 JSONL 导出。前次尝试打开了六条工作流及总控的下载页，下载返回 `ERR_BLOCKED_BY_CLIENT`。本次 Playwright 访问被重定向到华为云登录页，导出仍待工作空间登录后办理。仓库已有部分代码节点和模拟输入。完整的总控提示词、节点连线及版本依赖仍需从原工作空间的发布版本恢复，或由 A 在「多智能体 → 导出」备份 `TravelGuard_Main`，在「工作流 → 导出」分别备份 `WF_PlanPipeline`、`WF_Plan`、`WF_Replan`、`WF_Budget`、`WF_Verify` 和 `WF_IntentRouter`。下载后检查凭据、临时链接和样本数据，在独立测试空间验证导入和版本绑定。同名导入可能覆盖已有配置，鉴权和模型绑定需重新核对。[多智能体导出说明](https://support.huaweicloud.com/lowcode-agentarts/agentarts_05_0284.html) · [工作流导出说明](https://support.huaweicloud.com/lowcode-agentarts/agentarts_05_0058.html)
+2026-12-10 已用 Playwright 成功导出 `TravelGuard_Main` 和六条工作流的原生 JSONL，脱敏文件和导入步骤见 [AgentArts 配置备份](../agentarts/exports/README.md)。总控包包含实际引用的五条工作流，独立工作流包另含 `WF_IntentRouter`。A 端在独立测试空间回导，再绑定模型和鉴权，核对两个入口的子工作流版本。运行时、渠道和调用凭据需在控制台及后端环境中另行配置。
 
 ## 验证结果和接手顺序
 
