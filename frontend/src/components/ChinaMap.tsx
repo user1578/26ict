@@ -1,4 +1,4 @@
-import { destinationProfile } from '../lib/destinations.ts'
+import { destinationPreviewPhoto, destinationProfile } from '../lib/destinations.ts'
 import { popularPlaces, type Endpoint, type MapPlace } from '../services/placeSearch.ts'
 import type { FormStop } from '../services/journey.ts'
 import { MapViewport, type MapPin } from './MapViewport.tsx'
@@ -26,7 +26,8 @@ export function ChinaMap({ origin, stops, roundTrip, busy, target, preview, setP
     && pin.location.longitude === preview.location.longitude && pin.location.latitude === preview.location.latitude)
     ?? { id: `preview-${preview.name}`, name: preview.name, location: preview.location })
   if (previewPin && !pins.some(pin => pin.id === previewPin.id)) pins.unshift(previewPin)
-  const profile = preview ? destinationProfile(preview.planning_city) : null
+  const address = preview?.district ?? preview?.address
+  const profile = preview ? destinationProfile(preview.planning_city, address) : null
 
   function pick(pin: MapPin) {
     const place = pin.id === 'origin' ? origin.place : stops.find(stop => stop.id === pin.id)?.endpoint.place
@@ -44,8 +45,8 @@ export function ChinaMap({ origin, stops, roundTrip, busy, target, preview, setP
       {routePins.length > 1 && <p>连线表示旅行顺序。具体交通用时和费用在攻略中查看。</p>}
     </div>
     {preview && profile ? <article key={`${preview.name}:${preview.location.longitude}:${preview.location.latitude}`} className="map-preview" data-testid="map-place-preview">
-      <TravelPhoto photo={profile.banner} className="map-preview-photo" sizes="(max-width: 650px) 33vw, 230px" />
-      <div><h2>{preview.name}</h2><p>{preview.kind === 'region' ? '可继续放大，或搜索这个省区内的城市、区县和地点。' : profile.intro}</p>
+      <TravelPhoto photo={destinationPreviewPhoto(preview.planning_city, preview.name, address)} className="map-preview-photo" sizes="(max-width: 540px) 90vw, (max-width: 760px) 42vw, 28vw" />
+      <div><h2>{preview.name}</h2><p>{preview.kind === 'region' ? '想在这里停一站？再选一座城市、一个区县或景点。' : profile.intro}</p>
         {preview.address && <p className="activity-note">{preview.address}</p>}
         <div className="map-preview-actions">
           {preview.kind !== 'region' && <><button className="tour-button subtle-button" type="button" disabled={busy} onClick={() => onChoose(preview, target)}>

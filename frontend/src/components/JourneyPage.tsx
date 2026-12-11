@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import { destinationProfile } from '../lib/destinations.ts'
-import { checkLabel } from '../lib/labels.ts'
+import { checkLabel, travelerMessage } from '../lib/labels.ts'
 import type { Page } from '../lib/url.ts'
 import type { ApiMode } from '../services/client.ts'
-import { intercityModes, type JourneyBundle } from '../services/journey.ts'
+import { intercityModes, type FormStop, type JourneyBundle, type JourneyStop } from '../services/journey.ts'
 import { formatCny } from '../services/money.ts'
 import type { Place } from '../services/recommendations.ts'
 import { formatDateTime, minutesBetween } from '../services/time.ts'
@@ -16,9 +16,9 @@ import { TravelPhoto } from './TravelPhoto.tsx'
 import { Reveal } from './Reveal.tsx'
 import { CheckList, Icon } from './ui.tsx'
 
-export function JourneyPage({ mode, bundle, messages, progress, busy, onNavigate, onChooseStay }: {
+export function JourneyPage({ mode, bundle, stops, messages, progress, busy, onNavigate, onChooseStay }: {
   mode: ApiMode; bundle: JourneyBundle; messages: ReactNode; progress: string | null; busy: boolean
-  onNavigate: (page: Page) => void; onChooseStay: (id: string, place: Place) => void
+  stops: FormStop[]; onNavigate: (page: Page) => void; onChooseStay: (id: string, place: Place) => void
 }) {
   const [chosen, setChosen] = useState<string>()
   const [selectedStop, setSelectedStop] = useState(0)
@@ -30,7 +30,13 @@ export function JourneyPage({ mode, bundle, messages, progress, busy, onNavigate
   const local = segment?.planning
   const localChoice = local?.candidates.find(option => option.profile === candidate?.selected[selectedStop])
   const hardChecks = localChoice?.validation.checks.filter(check => check.status === 'FAIL') ?? []
-  const profile = destinationProfile(stop?.city ?? '')
+  const addressFor = (place: JourneyStop | undefined) => {
+    const selected = stops.find(value => value.id === place?.stop_id && value.endpoint.place?.name === place?.name)?.endpoint.place
+    return selected?.district ?? selected?.address
+  }
+  const stopAddress = addressFor(stop)
+  const firstStop = input.stops[0]
+  const profile = destinationProfile(stop?.city ?? '', stopAddress)
   const origin = { id: 'origin', name: input.origin.name, location: input.origin.location, mark: '起' }
   const markers = [origin, ...input.stops.map((place, index) => ({ id: place.stop_id, name: place.name, location: place.location, mark: String(index + 1) }))]
   const route = input.round_trip ? [...markers, { ...origin, id: 'return' }] : markers
@@ -44,7 +50,7 @@ export function JourneyPage({ mode, bundle, messages, progress, busy, onNavigate
 
   return <main className="tour-page journey-page" id="main" data-testid="journey-guide">
     <header className="journey-hero">
-      <TravelPhoto photo={destinationProfile(input.stops[0]?.city ?? '').banner} className="journey-cover" eager />
+      <TravelPhoto photo={destinationProfile(firstStop?.city ?? '', addressFor(firstStop)).banner} className="journey-cover" eager />
       <div className="site-width journey-hero-inner">
         <SiteLink page="explore" mode={mode} onNavigate={onNavigate} className="guide-back" testId="edit-trip"><Icon name="arrow" /> 调整路线</SiteLink>
         <div className="journey-hero-card">
@@ -71,12 +77,12 @@ export function JourneyPage({ mode, bundle, messages, progress, busy, onNavigate
       </section>
       <section id="journey-routes" className="guide-section">
         <div className="guide-section-heading"><div><h2>比较这几种走法</h2><p>各站按停留天数分享可用预算，跨城费用和其他费用在全程只计一次。</p></div>
-          <span className="guide-source">{demo ? '演示数据 · 规则规划' : '基于地图和天气的规则规划'}</span></div>
+          <span className="guide-source">{demo ? '路线使用演示数据' : '路程参考高德地图，天气请看各站预报'}</span></div>
         <div className="route-choices" role="group" aria-label="比较多城路线">
           {bundle.candidates.map((option, index) => <button type="button" className="route-choice" key={option.profile} data-testid="journey-option"
             aria-pressed={option.profile === candidate?.profile} onClick={() => setChosen(option.profile)}>
             <span className="route-choice-meta">{option.status === 'conflict' ? '需要调整' : index === 0 ? '建议先看' : '备选走法'}</span>
-            <strong>{option.label}</strong><span className="route-reason">{option.reason}</span>
+            <strong>{travelerMessage(option.label, '路线参考')}</strong><span className="route-reason">{travelerMessage(option.reason, '可以依次查看每一站的安排。')}</span>
             <span className="route-choice-price">{formatCny(option.known_cost_cny)} <small>{option.cost_complete ? '全程估算' : '已知费用小计'}</small></span>
           </button>)}
         </div>
@@ -118,10 +124,10 @@ export function JourneyPage({ mode, bundle, messages, progress, busy, onNavigate
           </div>}
           {local && localChoice ? <>
             {hardChecks.length > 0 && <div className="travel-callout issue-callout"><strong>这份本地路线有冲突</strong>
-              <ul>{hardChecks.map(check => <li key={check.name}>{checkLabel(check.name)} · {check.detail}</li>)}</ul></div>}
-            <ItineraryPanel key={`${stop.stop_id}:${localChoice.profile}`} candidate={localChoice} input={local.input} compact requiresReturn={segment.requires_return} />
+              <ul>{hardChecks.map(check => <li key={check.name}>{checkLabel(check.name)} · {travelerMessage(check.detail, '请核对相应的行程条件。')}</li>)}</ul></div>}
+            <ItineraryPanel key={`${stop.stop_id}:${localChoice.profile}`} candidate={localChoice} input={local.input} compact requiresReturn={segment.requires_return} destinationAddress={stopAddress} />
             <StayFoodPanel key={`${stop.stop_id}:${localChoice.profile}:${localChoice.lodging?.poi_id ?? ''}`} bundle={local} candidate={localChoice} busy={busy}
-              searchable={localChoice.days.some(day => day.kind !== 'lodging' && !!day.place?.location)} onChooseStay={place => onChooseStay(stop.stop_id, place)} />
+              searchable={localChoice.days.some(day => day.kind !== 'lodging' && !!day.place?.location)} onChooseStay={place => onChooseStay(stop.stop_id, place)} destinationAddress={stopAddress} />
             <section className="guide-section travel-advice"><h2>出发前再核对</h2>
               <p>先确认下一段车票或自驾安排，再核对预约、开放时间和酒店入住。住宿还没选好时，次日市内交通以行程中的已知地点为参考。</p>
               {!localChoice.cost_complete && <p>本地预算只计入已知费用，门票、餐饮或住宿仍可能有待补充的费用。</p>}

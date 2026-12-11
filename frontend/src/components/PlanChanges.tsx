@@ -4,10 +4,7 @@ import { summarizePlanChange } from '../services/planner.ts'
 import { formatDateTime } from '../services/time.ts'
 import type { Activity, TravelPlan } from '../types.ts'
 
-const activityName = (activity: Activity) => {
-  const name = poiName(activity.poi_id)
-  return name === activity.poi_id ? '地点名称待恢复' : name
-}
+const activityName = (activity: Activity) => poiName(activity.poi_id)
 
 export function PlanChanges({ base, proposal }: { base: TravelPlan; proposal: TravelPlan }) {
   const diff = summarizePlanChange(base, proposal)

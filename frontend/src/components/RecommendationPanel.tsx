@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { checkLabel } from '../lib/labels.ts'
+import { checkLabel, travelerMessage } from '../lib/labels.ts'
 import { statusText } from '../services/guide.ts'
 import { formatCny } from '../services/money.ts'
 import { recommendationSourceLabel, type PlanningBundle, type Recommendation, type Place } from '../services/recommendations.ts'
@@ -19,6 +19,8 @@ export function RecommendationPanel({ bundle, busy, officialPlan, hasEvents, onS
   const verifiedMain = main?.validation.overall === 'PASS'
   const saved = officialPlan && bundle.candidates.find(c => JSON.stringify(c.plan) === JSON.stringify(officialPlan))
   const candidate = bundle.candidates.find(c => c.profile === selected) ?? saved ?? main ?? bundle.candidates[0]
+  const selectedPlace = bundle.map_selection?.destination.place
+  const address = selectedPlace?.district ?? selectedPlace?.address
   const includesNearby = candidate?.days.some(detail => detail.kind !== 'lodging' && detail.place?.location)
   const modes = new Set(candidate?.legs.map(leg => leg.selected?.mode))
   const hardConflicts = candidate?.validation.checks.filter(check => check.status === 'FAIL') ?? []
@@ -38,7 +40,7 @@ export function RecommendationPanel({ bundle, busy, officialPlan, hasEvents, onS
           onClick={() => setSelected(choice.profile)} data-testid="recommendation-card">
           <span className="route-choice-meta"><span>{choice === saved ? '已保存方案' : choice === main ? (verifiedMain ? '主推方案' : '建议先看') : main ? '备选路线' : '路线参考'}</span>
             <Badge tone={choice.feasibility === 'infeasible' || choice.validation.overall === 'FAIL' ? 'fail' : choice.validation.overall === 'PASS' ? 'pass' : 'unknown'}>{statusText(choice)}</Badge></span>
-          <strong>{choice.label}</strong><span className="route-reason">{choice.reason}</span>
+          <strong>{travelerMessage(choice.label, '路线参考')}</strong><span className="route-reason">{travelerMessage(choice.reason, '可以查看每天的安排和交通时间，再做选择。')}</span>
           <span className="route-choice-price">{formatCny(choice.known_cost_cny)} <small>{choice.cost_complete ? '全程费用估算' : '已知费用小计'}</small></span>
         </button>)}</div>
         {!!bundle.distinct_shortfall && <p className="activity-note">当前条件下找到 {bundle.candidates.length} 条不同的路线。</p>}
@@ -49,11 +51,11 @@ export function RecommendationPanel({ bundle, busy, officialPlan, hasEvents, onS
           <span>步行 <strong>{candidate.walking_minutes === null ? '待核实' : `约 ${candidate.walking_minutes} 分钟`}</strong></span>
           {candidate.available_balance_cny !== null ? <span>预计预算剩余 <strong>{formatCny(candidate.available_balance_cny)}</strong></span> : <span className="guide-warning">费用未齐，余额待核实</span>}
         </div>
-        {hardConflicts.length > 0 && <div className="travel-callout issue-callout"><strong>这份路线有冲突</strong><ul>{hardConflicts.map(check => <li key={check.name}>{checkLabel(check.name)} · {check.detail}</li>)}</ul></div>}
+        {hardConflicts.length > 0 && <div className="travel-callout issue-callout"><strong>这份路线有几处要调整</strong><ul>{hardConflicts.map(check => <li key={check.name}>{checkLabel(check.name)} · {travelerMessage(check.detail, '请核对相应的行程条件。')}</li>)}</ul></div>}
         {hasEvents && officialPlan && candidate !== saved && <div className="travel-callout comparison-callout"><strong>这条路线和已保存行程的区别</strong><PlanChanges base={officialPlan} proposal={candidate.plan} /></div>}
         <div className="guide-warnings" data-testid="travel-warnings">
-          {!candidate.cost_complete && <p>{candidate.missing_costs.join('；') || '仍有费用待核实'}。</p>}
-          {candidate.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
+          {!candidate.cost_complete && <p>{travelerMessage(candidate.missing_costs.join('，'), '还有部分费用待确认')}。</p>}
+          {[...new Set(candidate.warnings.map(warning => travelerMessage(warning, '还有些行程信息需要出发前确认。')))].map(warning => <p key={warning}>{warning}</p>)}
           {modes.has('bicycling') && <p>共享单车的取还点、车况和租金请出发前再确认。</p>}
           {modes.has('driving') && <p>驾车用时仅供参考，取车接驳、油费和停车费还需确认。</p>}
         </div>
@@ -65,9 +67,9 @@ export function RecommendationPanel({ bundle, busy, officialPlan, hasEvents, onS
       </>}
     </section>
     {candidate && <>
-      <ItineraryPanel key={candidate.profile} candidate={candidate} input={bundle.input} />
+      <ItineraryPanel key={candidate.profile} candidate={candidate} input={bundle.input} destinationAddress={address} />
       <StayFoodPanel key={`${candidate.profile}:${JSON.stringify(candidate.plan)}`} bundle={bundle} candidate={candidate} busy={busy}
-        searchable={!!includesNearby} onChooseStay={onChooseStay} />
+        searchable={!!includesNearby} onChooseStay={onChooseStay} destinationAddress={address} />
       <details className="guide-evidence travel-details" data-testid="guide-evidence"><summary>查看详细依据</summary>
         <p>抵达点 {bundle.arrival_candidates[0]?.name ?? '待核实'} · 返程点 {bundle.return_candidates[0]?.name ?? '待核实'}</p>
         <p>{candidate.ranking_note} · 排序分 {candidate.score}</p>
