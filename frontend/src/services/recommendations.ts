@@ -23,6 +23,7 @@ export interface SelectedRoute { mode: string; duration_minutes: number; walking
   distance_meters: number; cost_cny: string | null; evidence: Evidence }
 export interface Recommendation {
   profile: string; label: string; reason: string; rank: number; recommended: boolean; score: number
+  agentarts_option_id?: string
   ranking_note: string; known_cost_cny: string; remaining_cny: string; cost_complete: boolean
   known_transport_cny?: string; known_tickets_cny?: string; calendar?: CalendarDay[]
   available_balance_cny: string | null; paid_cny: string; estimated_cny: string
@@ -34,13 +35,38 @@ export interface Recommendation {
   legs: Array<{ from_name: string; to_name: string; date: string; activity_id: string | null
     selected: SelectedRoute | null; options: { results: Array<ToolResult<Array<{duration_seconds: number; distance_meters: number; walking_seconds: number | null; cost_cny: string | null}>> & { mode: string }> } | null }>
 }
+type AgentArtsStatus = 'validated' | 'not_configured' | 'insufficient_evidence' | 'execution_failed'
+  | 'no_usable_candidate' | 'needs_verification'
+
 export interface PlanningBundle {
   format_version?: number; needs_refresh?: boolean; distinct_shortfall?: number
   map_selection?: { origin: Endpoint; destination: Endpoint }
-  generator: string; agentarts_connected: false; input: PlanningInput; places: Place[]
+  generator: string; agentarts_connected: boolean; agentarts_status?: AgentArtsStatus
+  input: PlanningInput; places: Place[]
   searches: Array<ToolResult<Place[]>>; arrival_candidates: Place[]; return_candidates: Place[]
   candidates: Recommendation[]
   trip_request: Omit<CreateTripRequest, 'request_id' | 'trip_id' | 'plan'>
+}
+
+const ruleFallbackLabels: Partial<Record<AgentArtsStatus, string>> = {
+  not_configured: 'AgentArts 未配置 · 规则推荐',
+  insufficient_evidence: '资料待核实 · 规则推荐',
+  execution_failed: 'AgentArts 执行失败 · 规则推荐',
+  no_usable_candidate: 'AgentArts 无可用候选 · 规则推荐',
+  needs_verification: 'AgentArts 候选待核验 · 规则推荐',
+}
+
+export function recommendationSourceLabel(
+  bundle: Pick<PlanningBundle, 'searches' | 'agentarts_connected' | 'agentarts_status'>,
+  candidate?: Pick<Recommendation, 'agentarts_option_id'>,
+): string {
+  if (bundle.searches.some(result => result.evidence.data_type === 'simulated')) return '演示数据 · 规则推荐'
+  if (bundle.agentarts_connected === true && bundle.agentarts_status === 'validated'
+    && typeof candidate?.agentarts_option_id === 'string' && candidate.agentarts_option_id.trim()) {
+    return 'AgentArts 推荐 · 后端已复核'
+  }
+  const fallback = bundle.agentarts_status && ruleFallbackLabels[bundle.agentarts_status]
+  return typeof fallback === 'string' ? fallback : '规则推荐 · 地点和路线来自高德地图'
 }
 
 export async function recommend(input: PlanningInput, tripId?: string): Promise<PlanningBundle> {

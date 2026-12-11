@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { checkLabel } from '../lib/labels.ts'
 import { statusText } from '../services/guide.ts'
 import { formatCny } from '../services/money.ts'
-import type { PlanningBundle, Recommendation, Place } from '../services/recommendations.ts'
+import { recommendationSourceLabel, type PlanningBundle, type Recommendation, type Place } from '../services/recommendations.ts'
 import type { TravelPlan } from '../types.ts'
 import { PlanChanges } from './PlanChanges.tsx'
 import { StayFoodPanel } from './StayFoodPanel.tsx'
@@ -19,7 +19,6 @@ export function RecommendationPanel({ bundle, busy, officialPlan, hasEvents, onS
   const verifiedMain = main?.validation.overall === 'PASS'
   const saved = officialPlan && bundle.candidates.find(c => JSON.stringify(c.plan) === JSON.stringify(officialPlan))
   const candidate = bundle.candidates.find(c => c.profile === selected) ?? saved ?? main ?? bundle.candidates[0]
-  const simulated = bundle.searches.some(result => result.evidence.data_type === 'simulated')
   const includesNearby = candidate?.days.some(detail => detail.kind !== 'lodging' && detail.place?.location)
   const modes = new Set(candidate?.legs.map(leg => leg.selected?.mode))
   const hardConflicts = candidate?.validation.checks.filter(check => check.status === 'FAIL') ?? []
@@ -28,7 +27,7 @@ export function RecommendationPanel({ bundle, busy, officialPlan, hasEvents, onS
     <section className="guide-section" id="routes">
       <div className="guide-section-heading">
         <div><h2>这趟旅行，可以这样走</h2><p>{bundle.input.origin_city} → {bundle.input.city}</p></div>
-        <div className="guide-source">{simulated ? '演示数据 · 规则推荐' : '规则推荐 · 地点和路线来自高德地图'}</div>
+        <div className="guide-source" data-testid="recommendation-source">{recommendationSourceLabel(bundle, candidate)}</div>
       </div>
       {!candidate ? <p role="alert" className="travel-callout">{bundle.needs_refresh ? '此前保存的攻略需要更新，请重新查询调整方案。' : '暂未找到可用地点，试试更换地点名称或景点关键词。'}</p> : <>
         {!verifiedMain && <p className="travel-callout" role="status" data-testid="no-feasible-route">

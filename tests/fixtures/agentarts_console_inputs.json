@@ -1,0 +1,584 @@
+{
+  "plan_alternatives": {
+    "data_mode": "simulation",
+    "city": "武汉",
+    "party_size": 2,
+    "timezone": "+08:00",
+    "start_date": "2027-01-16",
+    "end_date": "2027-01-16",
+    "allowed_modes": [
+      "transit"
+    ],
+    "intent": "plan",
+    "request_id": "plan-alternatives",
+    "origin": {
+      "name": "武汉"
+    },
+    "stops": [
+      {
+        "stop_id": "stop-test",
+        "city": "武汉",
+        "days": 1
+      }
+    ],
+    "budget_cny": "100.00",
+    "constraints": {
+      "budget_cny": "100.00",
+      "max_walking_minutes_per_leg": 15,
+      "return_deadline": "2027-01-16T17:00:00+08:00",
+      "return_station_id": "station-test",
+      "return_deadline_kind": "station_arrival"
+    },
+    "fixed_activities": [],
+    "required_places": [],
+    "optional_activities": [
+      {
+        "id": "site-a",
+        "poi_id": "poi-site-a",
+        "name": "模拟展览 A",
+        "start_at": "2027-01-16T09:00:00+08:00",
+        "end_at": "2027-01-16T10:00:00+08:00",
+        "opening_status": "confirmed_open",
+        "booking_required": false,
+        "booking_status": "unknown",
+        "cost_cny": "35.00"
+      },
+      {
+        "id": "site-b",
+        "poi_id": "poi-site-b",
+        "name": "模拟展览 B",
+        "start_at": "2027-01-16T10:30:00+08:00",
+        "end_at": "2027-01-16T11:30:00+08:00",
+        "opening_status": "confirmed_open",
+        "booking_required": false,
+        "booking_status": "unknown",
+        "cost_cny": "55.00"
+      }
+    ],
+    "travel_legs": [
+      {
+        "leg_id": "site-a-station-test",
+        "from_id": "site-a",
+        "to_id": "station-test",
+        "mode": "transit",
+        "kind": "return_station",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      },
+      {
+        "leg_id": "site-b-station-test",
+        "from_id": "site-b",
+        "to_id": "station-test",
+        "mode": "transit",
+        "kind": "return_station",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      }
+    ],
+    "transfers": [],
+    "other_charges": [],
+    "evidence": {}
+  },
+  "plan_screening": {
+    "data_mode": "simulation",
+    "city": "武汉",
+    "party_size": 2,
+    "timezone": "+08:00",
+    "start_date": "2027-01-16",
+    "end_date": "2027-01-16",
+    "allowed_modes": [
+      "transit"
+    ],
+    "intent": "plan",
+    "request_id": "plan-screening",
+    "origin": {
+      "name": "武汉"
+    },
+    "stops": [
+      {
+        "stop_id": "stop-test",
+        "city": "武汉",
+        "days": 1
+      }
+    ],
+    "budget_cny": "100.00",
+    "constraints": {
+      "budget_cny": "100.00",
+      "max_walking_minutes_per_leg": 15,
+      "return_deadline": "2027-01-16T17:00:00+08:00",
+      "return_station_id": "station-test",
+      "return_deadline_kind": "station_arrival"
+    },
+    "fixed_activities": [],
+    "required_places": [],
+    "optional_activities": [
+      {
+        "id": "site-a",
+        "poi_id": "poi-site-a",
+        "name": "模拟展览 A",
+        "start_at": "2027-01-16T09:00:00+08:00",
+        "end_at": "2027-01-16T10:00:00+08:00",
+        "opening_status": "confirmed_open",
+        "booking_required": false,
+        "booking_status": "unknown",
+        "cost_cny": "35.00"
+      },
+      {
+        "id": "site-high",
+        "poi_id": "poi-site-high",
+        "name": "模拟高费用展览",
+        "start_at": "2027-01-16T10:00:00+08:00",
+        "end_at": "2027-01-16T11:00:00+08:00",
+        "opening_status": "confirmed_open",
+        "booking_required": false,
+        "booking_status": "unknown",
+        "cost_cny": "120.00"
+      },
+      {
+        "id": "site-unknown",
+        "poi_id": "poi-site-unknown",
+        "name": "模拟票价待核展览",
+        "start_at": "2027-01-16T11:30:00+08:00",
+        "end_at": "2027-01-16T12:30:00+08:00",
+        "opening_status": "confirmed_open",
+        "booking_required": false,
+        "booking_status": "unknown",
+        "cost_cny": null
+      }
+    ],
+    "travel_legs": [
+      {
+        "leg_id": "site-a-station-test",
+        "from_id": "site-a",
+        "to_id": "station-test",
+        "mode": "transit",
+        "kind": "return_station",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      },
+      {
+        "leg_id": "site-high-station-test",
+        "from_id": "site-high",
+        "to_id": "station-test",
+        "mode": "transit",
+        "kind": "return_station",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      },
+      {
+        "leg_id": "site-unknown-station-test",
+        "from_id": "site-unknown",
+        "to_id": "station-test",
+        "mode": "transit",
+        "kind": "return_station",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      }
+    ],
+    "transfers": [],
+    "other_charges": [],
+    "evidence": {}
+  },
+  "replan_single": {
+    "data_mode": "simulation",
+    "city": "武汉",
+    "party_size": 2,
+    "timezone": "+08:00",
+    "start_date": "2027-01-16",
+    "end_date": "2027-01-16",
+    "allowed_modes": [
+      "transit"
+    ],
+    "intent": "replan",
+    "request_id": "replan-single",
+    "trip_id": "trip-simulation",
+    "formal_version": 3,
+    "event_revision": 7,
+    "history_revision": 2,
+    "current_plan": {
+      "activities": [
+        {
+          "id": "locked",
+          "poi_id": "poi-locked",
+          "name": "模拟已锁定参观",
+          "start_at": "2027-01-16T09:00:00+08:00",
+          "end_at": "2027-01-16T10:00:00+08:00",
+          "opening_status": "confirmed_open",
+          "booking_required": false,
+          "booking_status": "unknown"
+        },
+        {
+          "id": "keep",
+          "poi_id": "poi-keep",
+          "name": "模拟未受影响活动",
+          "start_at": "2027-01-16T10:45:00+08:00",
+          "end_at": "2027-01-16T11:45:00+08:00",
+          "opening_status": "confirmed_open",
+          "booking_required": false,
+          "booking_status": "unknown",
+          "transport_minutes_from_previous": 20,
+          "walking_minutes_from_previous": 5
+        },
+        {
+          "id": "close-a",
+          "poi_id": "poi-close-a",
+          "name": "模拟展览甲",
+          "start_at": "2027-01-16T12:30:00+08:00",
+          "end_at": "2027-01-16T13:30:00+08:00",
+          "opening_status": "confirmed_open",
+          "booking_required": false,
+          "booking_status": "unknown",
+          "transport_minutes_from_previous": 20,
+          "walking_minutes_from_previous": 5
+        },
+        {
+          "id": "close-b",
+          "poi_id": "poi-close-b",
+          "name": "模拟展览乙",
+          "start_at": "2027-01-16T14:15:00+08:00",
+          "end_at": "2027-01-16T15:15:00+08:00",
+          "opening_status": "confirmed_open",
+          "booking_required": false,
+          "booking_status": "unknown",
+          "transport_minutes_from_previous": 20,
+          "walking_minutes_from_previous": 5
+        }
+      ],
+      "charges": [
+        {
+          "id": "deposit",
+          "amount_cny": "80.00",
+          "status": "paid"
+        },
+        {
+          "id": "estimate-a",
+          "amount_cny": "60.00",
+          "status": "planned"
+        },
+        {
+          "id": "estimate-b",
+          "amount_cny": "25.00",
+          "status": "planned"
+        }
+      ],
+      "refunds": [
+        {
+          "id": "credit",
+          "amount_cny": "10.00",
+          "status": "received"
+        },
+        {
+          "id": "pending",
+          "amount_cny": "20.00",
+          "status": "pending"
+        }
+      ],
+      "activity_evidence": {
+        "locked": "simulation:locked"
+      },
+      "financial_evidence": {
+        "deposit": "simulation:deposit",
+        "credit": "simulation:credit",
+        "pending": "simulation:pending"
+      },
+      "arrival_at_return_station": "2027-01-16T15:35:00+08:00"
+    },
+    "active_events": [
+      {
+        "event_id": "event-close-a",
+        "kind": "poi_closed",
+        "poi_id": "poi-close-a",
+        "revision": 7,
+        "effective_at": "2027-01-16T12:00:00+08:00",
+        "active": true,
+        "source": "simulation",
+        "verification_status": "verified",
+        "evidence_ref": "simulation:closure-close-a"
+      }
+    ],
+    "locked_activity_ids": [
+      "locked"
+    ],
+    "fixed_activity_ids": [
+      "locked"
+    ],
+    "constraints": {
+      "budget_cny": "200.00",
+      "max_walking_minutes_per_leg": 15,
+      "return_deadline": "2027-01-16T17:00:00+08:00",
+      "return_station_id": "station-test",
+      "return_deadline_kind": "station_arrival"
+    },
+    "available_activities": [],
+    "travel_legs": [
+      {
+        "leg_id": "locked-keep",
+        "from_id": "locked",
+        "to_id": "keep",
+        "mode": "transit",
+        "kind": "local",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      },
+      {
+        "leg_id": "keep-close-b",
+        "from_id": "keep",
+        "to_id": "close-b",
+        "mode": "transit",
+        "kind": "local",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      },
+      {
+        "leg_id": "keep-station-test",
+        "from_id": "keep",
+        "to_id": "station-test",
+        "mode": "transit",
+        "kind": "return_station",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      },
+      {
+        "leg_id": "close-b-station-test",
+        "from_id": "close-b",
+        "to_id": "station-test",
+        "mode": "transit",
+        "kind": "return_station",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      }
+    ],
+    "planned_charge_options": [
+      {
+        "id": "estimate-return",
+        "amount_cny": "10.00",
+        "status": "planned",
+        "cost_evidence_ref": "simulation:cost-return"
+      }
+    ],
+    "replaceable_planned_charge_ids": [
+      "estimate-a"
+    ],
+    "evidence": {}
+  },
+  "replan_double": {
+    "data_mode": "simulation",
+    "city": "武汉",
+    "party_size": 2,
+    "timezone": "+08:00",
+    "start_date": "2027-01-16",
+    "end_date": "2027-01-16",
+    "allowed_modes": [
+      "transit"
+    ],
+    "intent": "replan",
+    "request_id": "replan-double",
+    "trip_id": "trip-simulation",
+    "formal_version": 3,
+    "event_revision": 8,
+    "history_revision": 2,
+    "current_plan": {
+      "activities": [
+        {
+          "id": "locked",
+          "poi_id": "poi-locked",
+          "name": "模拟已锁定参观",
+          "start_at": "2027-01-16T09:00:00+08:00",
+          "end_at": "2027-01-16T10:00:00+08:00",
+          "opening_status": "confirmed_open",
+          "booking_required": false,
+          "booking_status": "unknown"
+        },
+        {
+          "id": "keep",
+          "poi_id": "poi-keep",
+          "name": "模拟未受影响活动",
+          "start_at": "2027-01-16T10:45:00+08:00",
+          "end_at": "2027-01-16T11:45:00+08:00",
+          "opening_status": "confirmed_open",
+          "booking_required": false,
+          "booking_status": "unknown",
+          "transport_minutes_from_previous": 20,
+          "walking_minutes_from_previous": 5
+        },
+        {
+          "id": "close-a",
+          "poi_id": "poi-close-a",
+          "name": "模拟展览甲",
+          "start_at": "2027-01-16T12:30:00+08:00",
+          "end_at": "2027-01-16T13:30:00+08:00",
+          "opening_status": "confirmed_open",
+          "booking_required": false,
+          "booking_status": "unknown",
+          "transport_minutes_from_previous": 20,
+          "walking_minutes_from_previous": 5
+        },
+        {
+          "id": "close-b",
+          "poi_id": "poi-close-b",
+          "name": "模拟展览乙",
+          "start_at": "2027-01-16T14:15:00+08:00",
+          "end_at": "2027-01-16T15:15:00+08:00",
+          "opening_status": "confirmed_open",
+          "booking_required": false,
+          "booking_status": "unknown",
+          "transport_minutes_from_previous": 20,
+          "walking_minutes_from_previous": 5
+        }
+      ],
+      "charges": [
+        {
+          "id": "deposit",
+          "amount_cny": "80.00",
+          "status": "paid"
+        },
+        {
+          "id": "estimate-a",
+          "amount_cny": "60.00",
+          "status": "planned"
+        },
+        {
+          "id": "estimate-b",
+          "amount_cny": "25.00",
+          "status": "planned"
+        }
+      ],
+      "refunds": [
+        {
+          "id": "credit",
+          "amount_cny": "10.00",
+          "status": "received"
+        },
+        {
+          "id": "pending",
+          "amount_cny": "20.00",
+          "status": "pending"
+        }
+      ],
+      "activity_evidence": {
+        "locked": "simulation:locked"
+      },
+      "financial_evidence": {
+        "deposit": "simulation:deposit",
+        "credit": "simulation:credit",
+        "pending": "simulation:pending"
+      },
+      "arrival_at_return_station": "2027-01-16T15:35:00+08:00"
+    },
+    "active_events": [
+      {
+        "event_id": "event-close-a",
+        "kind": "poi_closed",
+        "poi_id": "poi-close-a",
+        "revision": 7,
+        "effective_at": "2027-01-16T12:00:00+08:00",
+        "active": true,
+        "source": "simulation",
+        "verification_status": "verified",
+        "evidence_ref": "simulation:closure-close-a"
+      },
+      {
+        "event_id": "event-close-b",
+        "kind": "poi_closed",
+        "poi_id": "poi-close-b",
+        "revision": 8,
+        "effective_at": "2027-01-16T14:00:00+08:00",
+        "active": true,
+        "source": "simulation",
+        "verification_status": "verified",
+        "evidence_ref": "simulation:closure-close-b"
+      }
+    ],
+    "locked_activity_ids": [
+      "locked"
+    ],
+    "fixed_activity_ids": [
+      "locked"
+    ],
+    "constraints": {
+      "budget_cny": "200.00",
+      "max_walking_minutes_per_leg": 15,
+      "return_deadline": "2027-01-16T17:00:00+08:00",
+      "return_station_id": "station-test",
+      "return_deadline_kind": "station_arrival"
+    },
+    "available_activities": [],
+    "travel_legs": [
+      {
+        "leg_id": "locked-keep",
+        "from_id": "locked",
+        "to_id": "keep",
+        "mode": "transit",
+        "kind": "local",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      },
+      {
+        "leg_id": "keep-close-b",
+        "from_id": "keep",
+        "to_id": "close-b",
+        "mode": "transit",
+        "kind": "local",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      },
+      {
+        "leg_id": "keep-station-test",
+        "from_id": "keep",
+        "to_id": "station-test",
+        "mode": "transit",
+        "kind": "return_station",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      },
+      {
+        "leg_id": "close-b-station-test",
+        "from_id": "close-b",
+        "to_id": "station-test",
+        "mode": "transit",
+        "kind": "return_station",
+        "travel_minutes": 20,
+        "walking_minutes": 5,
+        "cost_cny": "10.00",
+        "route_evidence_ref": "simulation:route"
+      }
+    ],
+    "planned_charge_options": [
+      {
+        "id": "estimate-return",
+        "amount_cny": "10.00",
+        "status": "planned",
+        "cost_evidence_ref": "simulation:cost-return"
+      }
+    ],
+    "replaceable_planned_charge_ids": [
+      "estimate-a",
+      "estimate-b"
+    ],
+    "evidence": {}
+  }
+}
