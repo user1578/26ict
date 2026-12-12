@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { hangzhouGarden } from '../lib/destinations.ts'
 import { checkLabel, travelerMessage } from '../lib/labels.ts'
 import { statusText } from '../services/guide.ts'
 import { formatCny } from '../services/money.ts'
@@ -21,6 +22,7 @@ export function RecommendationPanel({ bundle, busy, officialPlan, hasEvents, onS
   const candidate = bundle.candidates.find(c => c.profile === selected) ?? saved ?? main ?? bundle.candidates[0]
   const selectedPlace = bundle.map_selection?.destination.place
   const address = selectedPlace?.district ?? selectedPlace?.address
+  const stayAreaPhoto = bundle.input.city.trim().replace(/市$/u, '') === '杭州' ? hangzhouGarden : undefined
   const includesNearby = candidate?.days.some(detail => detail.kind !== 'lodging' && detail.place?.location)
   const modes = new Set(candidate?.legs.map(leg => leg.selected?.mode))
   const hardConflicts = candidate?.validation.checks.filter(check => check.status === 'FAIL') ?? []
@@ -69,7 +71,7 @@ export function RecommendationPanel({ bundle, busy, officialPlan, hasEvents, onS
     {candidate && <>
       <ItineraryPanel key={candidate.profile} candidate={candidate} input={bundle.input} destinationAddress={address} />
       <StayFoodPanel key={`${candidate.profile}:${JSON.stringify(candidate.plan)}`} bundle={bundle} candidate={candidate} busy={busy}
-        searchable={!!includesNearby} onChooseStay={onChooseStay} destinationAddress={address} />
+        searchable={!!includesNearby} onChooseStay={onChooseStay} destinationAddress={address} stayAreaPhoto={stayAreaPhoto} />
       <details className="guide-evidence travel-details" data-testid="guide-evidence"><summary>查看详细依据</summary>
         <p>抵达点 {bundle.arrival_candidates[0]?.name ?? '待核实'} · 返程点 {bundle.return_candidates[0]?.name ?? '待核实'}</p>
         <p>{candidate.ranking_note} · 排序分 {candidate.score}</p>

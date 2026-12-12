@@ -13,7 +13,7 @@ const guilin: TravelPhoto = {
   src: 'backgrounds/guilin-dawn.webp', width: 1920, compact: { src: 'backgrounds/guilin-dawn-900.webp', width: 900 }, caption: '广西桂林 · 相公山望漓江', focus: '58% 50%',
   author: 'Rod Waddington', source: `${commons}Sunrise_at_Xianggong,_China.jpg`, license: 'CC BY-SA 2.0', licenseUrl: `${creativeCommons}by-sa/2.0/`,
 }
-const hangzhouGarden: TravelPhoto = {
+export const hangzhouGarden: TravelPhoto = {
   src: 'cards/hangzhou-garden.webp', caption: '杭州西湖 · 郭庄园林', focus: '50% 56%',
   author: 'G41rn8', source: `${commons}Hangzhou_2009_1584.jpg`, license: 'CC BY-SA 4.0', licenseUrl: `${creativeCommons}by-sa/4.0/`,
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { destinationProfile } from '../lib/destinations.ts'
+import type { TravelPhoto as Photo } from '../lib/travelPhotos.ts'
 import { externalPlatforms, findNearby, mapLink, routeText, type NearbyGuide } from '../services/guide.ts'
 import type { Place, PlanningBundle, Recommendation } from '../services/recommendations.ts'
 import { TravelPhoto } from './TravelPhoto.tsx'
@@ -11,8 +12,9 @@ function PlaceLocation({ place }: { place: Place }) {
   return <><h4>{place.name}</h4><p>{place.address ?? place.district ?? '地址待核实'} {href && <a href={href} target="_blank" rel="noreferrer">查看位置</a>}</p></>
 }
 
-export function StayFoodPanel({ bundle, candidate, busy, searchable, onChooseStay, destinationAddress }: {
+export function StayFoodPanel({ bundle, candidate, busy, searchable, onChooseStay, destinationAddress, stayAreaPhoto }: {
   bundle: PlanningBundle; candidate: Recommendation; busy: boolean; searchable: boolean; destinationAddress?: string | null
+  stayAreaPhoto?: Photo
   onChooseStay: (place: Place) => void
 }) {
   const profile = destinationProfile(bundle.input.city, destinationAddress)
@@ -31,7 +33,7 @@ export function StayFoodPanel({ bundle, candidate, busy, searchable, onChooseSta
   useEffect(() => () => { request.current += 1 }, [])
   const searchWords = `${bundle.input.city} ${bundle.input.keywords} 住宿 美食`
   const simulated = guide?.hotels.evidence.data_type === 'simulated' || guide?.meals.some(meal => meal.candidates.evidence.data_type === 'simulated')
-  const stayPhoto = profile.itineraryPhoto ?? profile.banner
+  const stayPhoto = stayAreaPhoto ?? profile.itineraryPhoto ?? profile.banner
 
   const search = useCallback(async (refresh: boolean) => {
     autoStarted.current = true
