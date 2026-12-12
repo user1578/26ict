@@ -171,16 +171,32 @@ class RecommendationEngine:
             for slot, start in enumerate(slots):
                 ranked=sorted(available,key=lambda p:(p.indoor is not True if profile=='weather' else False,
                                                      self.distance_order(previous,p),p.poi_id))
-                # Bound real provider requests. Try nearby alternatives before retaining an unknown/conflict.
                 options=[]
-                for place in ranked[:0 if long_trip else 3]:
-                    departure=(datetime.fromisoformat(activities[-1]['end_at']) if activities and datetime.fromisoformat(activities[-1]['end_at']).date()==day else stamp(day,body.arrival_time if day_index==0 else '08:30'))
-                    route=self.choose(self.route(previous,place,body,departure),profile,body)
-                    if route:
-                        score=route['duration_minutes']+(route['walking_minutes'] or 0)*(6 if profile=='less_walking' else 1)
-                        if profile=='weather' and place.indoor is not True:
-                            score+=1000
-                        options.append((score,place))
+                if not long_trip:
+                    departure=stamp(day,body.arrival_time if day_index==0 else '08:30')
+                    if activities:
+                        previous_end = datetime.fromisoformat(activities[-1]['end_at'])
+                        if previous_end.date() == day:
+                            departure = previous_end
+                    duration = timedelta(minutes=90)
+                    verified = [p for p in ranked if self.replacement_rule(p.poi_id, start, start + duration)]
+                    # Try venues with full rules and priced routes before retaining a nearby unknown.
+                    for require_priced, shortlist in ((True, verified), (False, ranked)):
+                        for place in shortlist[:3]:
+                            route = self.choose(self.route(previous, place, body, departure), profile, body,
+                                                require_priced=require_priced)
+                            if not route:
+                                continue
+                            visit_start = max(start, departure + timedelta(minutes=route['duration_minutes']))
+                            if require_priced and (visit_start + duration > min(stamp(day, '18:00'), deadline)
+                                    or not self.replacement_rule(place.poi_id, visit_start, visit_start + duration)):
+                                continue
+                            score = route['duration_minutes'] + (route['walking_minutes'] or 0) * (6 if profile == 'less_walking' else 1)
+                            if profile == 'weather' and place.indoor is not True:
+                                score += 1000
+                            options.append((score, place))
+                        if options:
+                            break
                 place=min(options,key=lambda x:x[0])[1] if options else (ranked[0] if ranked else None)
                 if not place:
                     break

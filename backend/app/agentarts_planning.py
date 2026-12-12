@@ -81,8 +81,32 @@ def _route(origin: str, destination: str, leg: dict, party_size: int) -> dict:
     }
 
 
+def _replan_schedule(plan: TravelPlan, previous: dict, sources: list[str]) -> dict:
+    schedule = []
+    changes = []
+    for activity, source in zip(plan.activities, sources, strict=True):
+        old = previous.get(activity.id)
+        action = "new_candidate"
+        if old:
+            action = "keep" if _activity_slot(old) == _activity_slot(activity) else "reschedule"
+        activity_id = activity.id if old else source
+        schedule.append({
+            "activity_id": activity_id,
+            "candidate_activity_id": source if old is None else None,
+            "source_activity_id": source, "action": action, "poi_id": activity.poi_id,
+            "start_time": activity.start_at.isoformat(), "end_time": activity.end_at.isoformat(),
+            "booking_required": activity.booking_required,
+        })
+        if action != "keep":
+            changes.append({"activity_id": activity_id, "action": action})
+    removed = previous.keys() - {activity.id for activity in plan.activities}
+    changes.extend({"activity_id": key, "action": "remove"} for key in sorted(removed))
+    return {"proposed_schedule": schedule, "changes": changes}
+
+
 def _build_query(
     body: RecommendationInput, base: dict, rows: list[tuple], trip: TripView | None, constraints: TripConstraints,
+    data_mode: str = "real",
 ) -> dict:
     station = base["return_candidates"][0]["poi_id"]
     plan_before = trip.current_plan.plan if trip else None
@@ -94,6 +118,7 @@ def _build_query(
     facts, routes, evidence = {}, {}, {}
     charges = {}
     arrival_costs = []
+    itineraries = []
 
     def proof(kind: str, key: str) -> str:
         ref = f"{kind}:{key}"
@@ -114,7 +139,10 @@ def _build_query(
                 source_id = a.id
             else:
                 if key not in facts:
-                    source_id = f"b-fact-{len(facts) + 1}"
+                    prefix = "b-fact"
+                    if trip:
+                        prefix = "b-reschedule" if a.id in previous else "b-new-candidate"
+                    source_id = f"{prefix}-{len(facts) + 1}"
                     rule = day["rules"]["data"]
                     cost = Decimal(rule["ticket_price_cny"]) * body.party_size
                     opening_ref = proof("opening", source_id)
@@ -126,7 +154,13 @@ def _build_query(
                     }
                     if trip:
                         evidence[opening_ref]["data"] = rule
-                        facts[key].update(weather_required=True, weather_status="UNKNOWN")
+                        existing = a.id in previous
+                        facts[key].update(action="reschedule" if existing else "new_candidate",
+                                          official_activity_id=a.id if existing else None,
+                                          candidate_activity_id=None if existing else source_id,
+                                          weather_required=True, weather_status="UNKNOWN")
+                        if a.booking_required is False:
+                            facts[key]["booking_check"] = "NOT_APPLICABLE"
                 source_id = facts[key]["id"]
             weather = day.get("weather")
             if weather and weather.get("data") is not None:
@@ -153,12 +187,14 @@ def _build_query(
                 "cost_evidence_ref": proof("cost", key),
                 "arrival_at": plan.arrival_at_return_station.isoformat(),
             }
+        itinerary = {"activity_ids": activity_ids, "return_leg_id": routes[last_id, station]["leg_id"]}
         if plan_before:
             # Each B-derived estimate is a separate allowed charge; B rechecks the full final ledger.
+            charge_ids = []
+            itinerary_charges = []
             for charge in plan.charges:
-                if charge.status != "planned":
-                    continue
-                if charge == old_charges.get(charge.id) and charge.id not in replaceable:
+                if charge.status != "planned" or (charge == old_charges.get(charge.id) and charge.id not in replaceable):
+                    itinerary_charges.append(charge.model_dump(mode="json"))
                     continue
                 key = f"b-cost-{profile_number}-{len(charges) + 1}"
                 cost_ref = proof("cost", key)
@@ -168,14 +204,25 @@ def _build_query(
                     "id": key, "status": "planned", "amount_cny": format(charge.amount_cny, ".2f"),
                     "cost_evidence_ref": cost_ref, "activity_ids": activity_ids,
                 }
+                charge_ids.append(key)
+                itinerary_charges.append({**charge.model_dump(mode="json"), "id": key})
+            itinerary.update(_replan_schedule(plan, previous, activity_ids),
+                             planned_charge_ids=charge_ids,
+                             charges=itinerary_charges,
+                             refunds=[refund.model_dump(mode="json") for refund in plan.refunds],
+                             travel_leg_ids=[routes[pair]["leg_id"] for pair in zip(activity_ids, activity_ids[1:])]
+                             + [itinerary["return_leg_id"]],
+                             backend_validation=row["validation"]["overall"])
+        # Keep together the exact activity slots, return leg and estimate prepared by B.
+        itineraries.append(itinerary)
 
     query = {
-        "intent": "replan" if trip else "plan", "request_id": uuid4().hex, "data_mode": "real",
+        "intent": "replan" if trip else "plan", "request_id": uuid4().hex, "data_mode": data_mode,
         "start_date": body.start_date.isoformat(), "end_date": body.end_date.isoformat(), "timezone": "+08:00",
         "city": body.city, "party_size": body.party_size, "allowed_modes": body.allowed_modes,
         "constraints": {**constraints.model_dump(mode="json"), "return_station_id": station,
                         "return_deadline_kind": "station_arrival"},
-        "travel_legs": list(routes.values()), "evidence": evidence,
+        "travel_legs": list(routes.values()), "evidence": evidence, "grounded_itineraries": itineraries,
     }
     if trip:
         before = plan_before.model_dump(mode="json")
@@ -184,8 +231,9 @@ def _build_query(
             before[field] = {
                 key: f"history-{kind}-{index}" for index, key in enumerate(before[field], 1)
             }
+        event_prefix = "simulation:" if data_mode == "simulation" else ""
         events = [
-            {**event.model_dump(mode="json"), "evidence_ref": f"active-event-{index}"}
+            {**event.model_dump(mode="json"), "evidence_ref": f"{event_prefix}active-event-{index}"}
             for index, event in enumerate((e for e in trip.events if e.active), 1)
         ]
         query.update(
@@ -195,6 +243,8 @@ def _build_query(
             current_plan=before, active_events=events,
             available_activities=list(facts.values()), planned_charge_options=list(charges.values()),
             replaceable_planned_charge_ids=replaceable,
+            required_visit_dates=[(body.start_date + timedelta(days=i)).isoformat()
+                                  for i in range((body.end_date - body.start_date).days + 1)],
         )
     else:
         query.update(
@@ -222,7 +272,7 @@ def _matches_request(batch: dict, query: dict) -> bool:
     expected_workflow = "WF_Replan" if query["intent"] == "replan" else "WF_PlanPipeline"
     if (
         batch.get("workflow") != expected_workflow or batch.get("request_id") != query["request_id"]
-        or batch.get("data_mode") != "real" or batch.get("auto_submit") is not False
+        or batch.get("data_mode") != query["data_mode"] or batch.get("auto_submit") is not False
         or batch.get("requires_backend_verification") is not True
         or batch.get("requires_user_confirmation") is not True
     ):
@@ -297,13 +347,18 @@ def recommend_with_agentarts(
     except AgentArtsError:
         return {**base, "agentarts_status": "not_configured"}
 
+    data_mode = "real"
     if trip:
         events = [event for event in trip.events if event.active]
         previous = trip.current_plan.plan
         refs = [*previous.activity_evidence.values(), *previous.financial_evidence.values()]
-        if not events or any(event.source != "reported" or event.verification_status != "verified" for event in events):
+        if (not events or any(event.verification_status != "verified" for event in events)
+                or any(ref.startswith("simulation:") for ref in refs)):
             return {**base, "agentarts_status": "insufficient_evidence"}
-        if any(ref.startswith("simulation:") for ref in [*refs, *(event.evidence_ref for event in events)]):
+        if (os.getenv("TRAVELGUARD_AGENTARTS_SIMULATION_ENABLED", "").strip().lower() == "true"
+                and all(event.source == "simulation" and event.evidence_ref.startswith("simulation:") for event in events)):
+            data_mode = "simulation"
+        elif any(event.source != "reported" or event.evidence_ref.startswith("simulation:") for event in events):
             return {**base, "agentarts_status": "insufficient_evidence"}
     locked_ids = set(trip.locked_activity_ids) if trip else set()
     rows = [
@@ -312,12 +367,14 @@ def recommend_with_agentarts(
     ]
     if not rows or not base["return_candidates"]:
         return {**base, "agentarts_status": "insufficient_evidence"}
+    verified_rows = [pair for pair in rows if pair[0]["validation"]["overall"] == "PASS" and pair[0]["cost_complete"]]
+    rows = verified_rows or rows
 
     constraints = trip.constraints if trip else TripConstraints(
         budget_cny=body.budget_cny, max_walking_minutes_per_leg=body.max_walking_minutes_per_leg,
         return_deadline=stamp(body.end_date, body.return_time),
     )
-    query = _build_query(body, base, rows, trip, constraints)
+    query = _build_query(body, base, rows, trip, constraints, data_mode=data_mode)
     matched = []
     trace_id = None
     fallback_status = "no_usable_candidate"
@@ -365,5 +422,6 @@ def recommend_with_agentarts(
     # The generator field is also C's local-storage format discriminator.
     return {
         **base, "agentarts_connected": True, "agentarts_status": "validated",
-        "agentarts_trace_id": trace_id, "candidates": converted, "distinct_shortfall": 3 - len(converted),
+        "agentarts_trace_id": trace_id, "agentarts_data_mode": data_mode,
+        "candidates": converted, "distinct_shortfall": 3 - len(converted),
     }

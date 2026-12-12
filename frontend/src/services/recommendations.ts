@@ -42,6 +42,7 @@ export interface PlanningBundle {
   format_version?: number; needs_refresh?: boolean; distinct_shortfall?: number
   map_selection?: { origin: Endpoint; destination: Endpoint }
   generator: string; agentarts_connected: boolean; agentarts_status?: AgentArtsStatus
+  agentarts_data_mode?: 'real' | 'simulation'
   input: PlanningInput; places: Place[]
   searches: Array<ToolResult<Place[]>>; arrival_candidates: Place[]; return_candidates: Place[]
   candidates: Recommendation[]
@@ -57,13 +58,15 @@ const ruleFallbackLabels: Partial<Record<AgentArtsStatus, string>> = {
 }
 
 export function recommendationSourceLabel(
-  bundle: Pick<PlanningBundle, 'searches' | 'agentarts_connected' | 'agentarts_status'>,
+  bundle: Pick<PlanningBundle, 'searches' | 'agentarts_connected' | 'agentarts_status' | 'agentarts_data_mode'>,
   candidate?: Pick<Recommendation, 'agentarts_option_id'>,
 ): string {
   if (bundle.searches.some(result => result.evidence.data_type === 'simulated')) return '演示数据 · 规则推荐'
   if (bundle.agentarts_connected === true && bundle.agentarts_status === 'validated'
     && typeof candidate?.agentarts_option_id === 'string' && candidate.agentarts_option_id.trim()) {
-    return 'AgentArts 推荐 · 后端已复核'
+    return bundle.agentarts_data_mode === 'simulation'
+      ? 'AgentArts 推荐 · 模拟异常 · 后端已复核'
+      : 'AgentArts 推荐 · 后端已复核'
   }
   const fallback = bundle.agentarts_status && ruleFallbackLabels[bundle.agentarts_status]
   return typeof fallback === 'string' ? fallback : '规则推荐 · 地点和路线来自高德地图'

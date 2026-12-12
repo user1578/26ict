@@ -4,8 +4,8 @@ import { addMinutes, formatDate, formatDateTime } from '../services/time.ts'
 import type { Activity, TripView } from '../types.ts'
 import { Icon } from './ui.tsx'
 
-export function SignalSheet({ trip, busy, onClose, onReportDelay, onReportClosure, real = false }: {
-  trip: TripView; busy: boolean; real?: boolean; onClose: () => void
+export function SignalSheet({ trip, busy, onClose, onReportDelay, onReportClosure, real = false, simulation = !real }: {
+  trip: TripView; busy: boolean; real?: boolean; simulation?: boolean; onClose: () => void
   onReportDelay: (activityId: string, minutes: number) => void
   onReportClosure: (poiId: string, effectiveAt: string) => void
 }) {
@@ -36,7 +36,7 @@ export function SignalSheet({ trip, busy, onClose, onReportDelay, onReportClosur
 
   return <dialog className="sheet tour-dialog" ref={dialog} onCancel={event => { event.preventDefault(); onClose() }} aria-labelledby="event-dialog-heading" data-testid="signal-sheet">
     <header className="sheet-head"><div><h2 id="event-dialog-heading" className="sheet-title">上报行程变动</h2>
-      <p className="sheet-sub">{real ? '告诉我们哪一段受了影响。资料核实后，可以比较方案并确认新版行程。' : '选择一项模拟事件，体验行程如何调整。'}</p></div>
+      <p className="sheet-sub">{simulation ? '选择一项模拟事件，体验行程如何调整。' : '告诉我们哪一段受了影响。资料核实后，可以比较方案并确认新版行程。'}</p></div>
       <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭" data-testid="close-signal"><Icon name="close" /></button></header>
     <div className="sheet-body">
       <form className="event-form" onSubmit={event => { event.preventDefault(); if (delay && validDelay) onReportDelay(delay.id, delayMinutes) }}>

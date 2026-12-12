@@ -283,7 +283,7 @@ export function buildDelayEvent(trip: TripView, activityId?: string, minutes = 4
     poi_id: null,
     effective_at: null,
     source: 'simulation',
-    evidence_ref: 'simulation:event:train-delay-45',
+    evidence_ref: `simulation:event:train-delay-${minutes}`,
     verification_status: 'verified',
   }
 }

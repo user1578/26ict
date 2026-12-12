@@ -32,6 +32,8 @@ describe('推荐来源', () => {
 
   it('仅将后端已复核且有候选标识的推荐标为 AgentArts', () => {
     expect(recommendationSourceLabel({ ...validated, searches: [] }, candidate)).toBe('AgentArts 推荐 · 后端已复核')
+    expect(recommendationSourceLabel({ ...validated, searches: [], agentarts_data_mode: 'simulation' }, candidate))
+      .toBe('AgentArts 推荐 · 模拟异常 · 后端已复核')
     expect(recommendationSourceLabel({ ...validated, searches: [] }, {})).toMatch(/^规则推荐/)
     expect(recommendationSourceLabel({ ...validated, searches: [], agentarts_connected: false }, candidate)).toMatch(/^规则推荐/)
     expect(recommendationSourceLabel({ searches: [], agentarts_connected: true }, candidate)).toMatch(/^规则推荐/)

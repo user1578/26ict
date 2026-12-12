@@ -38,6 +38,7 @@ const readRoute = (): RouteState => ({ page: readPage(), tripId: readTripId() })
 
 export default function App() {
   const [mode] = useState(resolveApiMode)
+  const simulationEvents = mode === 'real' && import.meta.env.DEV && import.meta.env.VITE_TRAVELGUARD_SIMULATION_EVENTS === 'true'
   const api = useMemo(() => createApi(mode), [mode])
   const { theme, toggle } = useTheme()
   const [route, setRoute] = useState(readRoute)
@@ -316,7 +317,8 @@ export default function App() {
       setProgress('正在查看哪些安排需要调整…')
       if (mode === 'real' && planning) {
         await updateRecommendations(updated, planning)
-        setNotice(`${label}已记录。变动核实后可以确认新的安排，当前行程仍可查看。`)
+        setNotice(simulationEvents ? `模拟${label}已记录，当前行程仍可查看。`
+          : `${label}已记录。变动核实后可以确认新的安排，当前行程仍可查看。`)
       } else {
         for (const request of buildDraftRequests(updated, buildCandidatePlans(updated))) await api.createDraft(updated.trip_id, request)
         await refresh(updated.trip_id)
@@ -415,13 +417,13 @@ export default function App() {
       restoring={restoring} messages={messages} progress={progress} onNavigate={openPage} onSave={candidate => void handleSave(candidate)}
       onChooseStay={place => void handleChooseStay(place)} onSignal={() => setSheet('signal')} onHistory={() => setSheet('history')}
       onRefresh={() => void handleRequery()} onSelect={setSelectedDraftId} onConfirm={draft => void handleConfirm(draft)} />}
-    {sheet === 'signal' && trip && <SignalSheet trip={trip} busy={busy} real={mode === 'real'} onClose={() => setSheet(null)}
-      onReportDelay={(activityId, minutes) => void reportEvent(fresh => mode === 'real'
+    {sheet === 'signal' && trip && <SignalSheet trip={trip} busy={busy} real={mode === 'real'} simulation={mode === 'mock' || simulationEvents} onClose={() => setSheet(null)}
+      onReportDelay={(activityId, minutes) => void reportEvent(fresh => mode === 'real' && !simulationEvents
         ? { ...buildDelayEvent(fresh, activityId, minutes), source: 'reported', verification_status: 'unverified', evidence_ref: `user-report:${newId('delay')}` }
-        : buildDelayEvent(fresh), '交通延误')}
-      onReportClosure={(poiId, effectiveAt) => void reportEvent(fresh => mode === 'real'
+        : buildDelayEvent(fresh, simulationEvents ? activityId : undefined, simulationEvents ? minutes : undefined), '交通延误')}
+      onReportClosure={(poiId, effectiveAt) => void reportEvent(fresh => mode === 'real' && !simulationEvents
         ? { ...buildClosureEvent(fresh, poiId, effectiveAt), source: 'reported', verification_status: 'unverified', evidence_ref: `user-report:${newId('closure')}` }
-        : buildClosureEvent(fresh), '地点关闭')} />}
+        : buildClosureEvent(fresh, simulationEvents ? poiId : undefined, simulationEvents ? effectiveAt : undefined), '地点关闭')} />}
     {sheet === 'history' && trip && <HistoryDrawer versions={versions} currentVersion={trip.current_version} onClose={() => setSheet(null)} />}
     <SiteFooter />
   </div>

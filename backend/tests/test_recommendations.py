@@ -103,6 +103,22 @@ def test_missing_rules_or_routes_never_fabricate_pass_or_zero_travel_time():
         assert c['plan']['arrival_at_return_station'] is None
 
 
+def test_initial_plan_prioritizes_venues_with_opening_and_price_evidence():
+    class PartialRules(RuleFixture):
+        def get_place_rules(self, body):
+            if body.poi_id in {'amap:fixture-0', 'amap:fixture-1', 'amap:fixture-2'}:
+                return unknown('local_rules', None, ProviderFailure('rules_not_found', 'fixture missing'))
+            return super().get_place_rules(body)
+
+    subject = RecommendationEngine(MapFixture(), WeatherFixture(), PartialRules())
+    body = request().model_copy(update={'end_date': request().start_date, 'return_time': '13:00'})
+    result = subject.recommend(body)
+    balanced = next(row for row in result['candidates'] if row['profile'] == 'balanced')
+    assert balanced['plan']['activities'][0]['poi_id'] == 'amap:fixture-3'
+    assert balanced['days'][0]['rules']['status'] == 'PASS'
+    assert balanced['legs'][0]['selected']['cost_cny'] == '3.00'
+
+
 def test_fully_supplied_indoor_candidate_can_use_existing_formal_lifecycle(tmp_path, monkeypatch):
     from app.main import app
     from app.recommendation_api import recommendation_engine

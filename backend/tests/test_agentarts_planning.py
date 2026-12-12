@@ -255,7 +255,7 @@ def test_simulated_evidence_does_not_trigger_a_paid_request(client, monkeypatch)
     assert response.json()["agentarts_connected"] is False
 
 
-def setup_replan(client):
+def setup_replan(client, **event_fields):
     first, delayed = activity("keep", "museum", "10:00", "11:00"), activity("train", "station", "11:30", "12:00", 15)
     original = candidate(first, delayed)["plan"]
     original["charges"] = [ledger_item("paid", "20.00", "paid")]
@@ -273,7 +273,7 @@ def setup_replan(client):
         "request_id": "event", "expected_event_revision": 0, "kind": "train_delay",
         "activity_id": delayed["id"], "earliest_start_at": timestamp("12:15"),
         "source": "reported", "evidence_ref": "mock:verified-delay", "verification_status": "verified",
-    })
+    } | event_fields)
     assert event.status_code == 200
     revised = candidate(first, {**delayed, "start_at": timestamp("12:30"), "end_at": timestamp("13:00")})
     revised["plan"]["charges"] = [original["charges"][0], *revised["plan"]["charges"]]
@@ -283,11 +283,36 @@ def setup_replan(client):
     return revised
 
 
+@pytest.mark.parametrize("scenario", ["disabled", "unverified", "mixed", "mislabeled"])
+def test_replan_simulation_does_not_weaken_the_live_evidence_gate(client, monkeypatch, scenario):
+    monkeypatch.setenv("TRAVELGUARD_AGENTARTS_SIMULATION_ENABLED", str(scenario != "disabled").lower())
+    setup_replan(
+        client, source="simulation" if scenario != "mislabeled" else "reported",
+        verification_status="unverified" if scenario == "unverified" else "verified",
+        evidence_ref="simulation:delay",
+    )
+    if scenario == "mixed":
+        response = client.put("/api/trips/test-trip/events/closure", json={
+            "request_id": "second-event", "expected_event_revision": 1, "kind": "poi_closed",
+            "poi_id": "park", "effective_at": timestamp("13:00"), "source": "reported",
+            "evidence_ref": "mock:verified-closure", "verification_status": "verified",
+        })
+        assert response.status_code == 200
+    install_upstream(monkeypatch, lambda _: pytest.fail("ineligible event reached AgentArts"))
+    response = client.post("/api/trips/test-trip/recommendations", json=INPUT)
+    assert response.status_code == 200
+    assert response.json()["agentarts_status"] == "insufficient_evidence"
+
+
 @pytest.mark.parametrize("scenario", [
     "accepted", "stale_reply", "concurrent_event", "tampered_lock", "invalid_then_valid", "uncertain_ledger",
+    "simulation", "wrong_simulation_mode",
 ])
 def test_replan_only_uses_matching_current_snapshot_without_writes(client, monkeypatch, scenario):
-    base = setup_replan(client)
+    simulated = scenario in ("simulation", "wrong_simulation_mode")
+    if simulated:
+        monkeypatch.setenv("TRAVELGUARD_AGENTARTS_SIMULATION_ENABLED", "true")
+    base = setup_replan(client, **({"source": "simulation", "evidence_ref": "simulation:delay"} if simulated else {}))
     store = app.state.travel_store
     initial = store.get_trip("test-trip")
     forecast = {"on_date": DAY, "conditions": ["小雨"], "risk_check": "PASS", "risk_factors": []}
@@ -301,6 +326,10 @@ def test_replan_only_uses_matching_current_snapshot_without_writes(client, monke
 
     def handler(query):
         assert query["intent"] == "replan"
+        assert query["data_mode"] == ("simulation" if simulated else "real")
+        if simulated:
+            assert query["active_events"][0]["source"] == "simulation"
+            assert query["active_events"][0]["evidence_ref"] == "simulation:active-event-1"
         assert [query["formal_version"], query["event_revision"], query["history_revision"]] == [1, 1, 0]
         assert query["locked_activity_ids"] == ["keep"]
         assert [event["event_id"] for event in query["active_events"]] == ["delay"]
@@ -329,6 +358,8 @@ def test_replan_only_uses_matching_current_snapshot_without_writes(client, monke
         if scenario == "tampered_lock":
             plan["activity_evidence"]["keep"] = "invented-proof"
         batch = upstream_batch(query, plan)
+        if scenario == "simulation":
+            batch["data_mode"] = "simulation"
         if scenario == "invalid_then_valid":
             wrong = deepcopy(plan)
             wrong["activity_evidence"]["keep"] = "invented-proof"
@@ -352,12 +383,14 @@ def test_replan_only_uses_matching_current_snapshot_without_writes(client, monke
         assert response.json()["detail"]["code"] == "revision_conflict"
     else:
         assert response.status_code == 200
-        assert response.json()["agentarts_connected"] is (scenario in ("accepted", "invalid_then_valid"))
-        if scenario in ("accepted", "invalid_then_valid"):
+        assert response.json()["agentarts_connected"] is (scenario in ("accepted", "invalid_then_valid", "simulation"))
+        if scenario in ("accepted", "invalid_then_valid", "simulation"):
             chosen = response.json()["candidates"][0]
             assert chosen["known_cost_cny"] == "50.00"
             assert chosen["plan"]["refunds"] == initial["current_plan"]["plan"]["refunds"]
             assert chosen["plan"]["financial_evidence"]["paid"] == "mock:ticket"
+        if scenario == "simulation":
+            assert response.json()["agentarts_data_mode"] == "simulation"
         if scenario == "uncertain_ledger":
             assert response.json()["agentarts_status"] == "needs_verification"
             assert response.json()["candidates"][0]["validation"]["overall"] == "UNKNOWN"
@@ -504,6 +537,9 @@ def test_double_event_replan_discovers_grounded_replacement_and_confirms_only_la
         moved = facts[f"amap:{delayed}"]
         assert new["start_at"] == timestamp("12:45" if scenario == "late_connection" else "12:30")
         assert new["opening_status"] == "confirmed_open" and new["booking_required"] is False
+        assert new["action"] == "new_candidate" and new["official_activity_id"] is None
+        assert new["candidate_activity_id"] == new["id"] and new["id"].startswith("b-new-candidate-")
+        assert moved["action"] == "reschedule" and moved["official_activity_id"] == "delayed"
         assert new["cost_cny"] == "5.00"
         assert new["weather_required"] is True and new["weather_status"] == "PASS"
         assert query["evidence"][new["weather_evidence_ref"]]["data"]["risk_check"] == "PASS"
@@ -517,18 +553,25 @@ def test_double_event_replan_discovers_grounded_replacement_and_confirms_only_la
         fee = next(item for item in query["planned_charge_options"] if new["id"] in item["activity_ids"])
         assert fee["amount_cny"] == "35.00"
         prior = query["current_plan"]
-        schedule = [
-            {"activity_id": aid, "poi_id": item["poi_id"], "start_time": item["start_at"],
-             "end_time": item["end_at"], "action": action}
-            for aid, item, action in (("history", prior["activities"][0], "keep"),
-                                      ("delayed", moved, "reschedule"), ("new-visit", new, "new_candidate"))
+        assert query["required_visit_dates"] == [DAY]
+        prepared = next(row for row in query["grounded_itineraries"] if new["id"] in row["activity_ids"])
+        assert prepared["backend_validation"] == "PASS"
+        assert prepared["return_leg_id"] == edges[new["id"], f"amap:{station}"]["leg_id"]
+        assert prepared["travel_leg_ids"][-2:] == [edges[moved["id"], new["id"]]["leg_id"], prepared["return_leg_id"]]
+        assert [(s["activity_id"], s["source_activity_id"], s["action"], s["booking_required"])
+                for s in prepared["proposed_schedule"]] == [
+            ("history", "history", "keep", False), ("delayed", moved["id"], "reschedule", False),
+            (new["id"], new["id"], "new_candidate", False),
         ]
+        assert prepared["changes"] == [{"action": "reschedule", "activity_id": "delayed"},
+                                       {"action": "new_candidate", "activity_id": new["id"]},
+                                       {"action": "remove", "activity_id": "closed"}]
+        assert prepared["charges"] == [ledger_item(fee["id"], fee["amount_cny"], "planned")]
+        assert prepared["refunds"] == prior["refunds"]
         proposal = {
             "trip_id": query["trip_id"], "base_version": 1, "event_revision": 2, "history_revision": 0,
             "data_mode": "real", "draft_status": "awaiting_confirmation", "event_ids": ["closure", "delay"],
-            "options": [{"option_id": "grounded", "proposed_schedule": schedule, "changes": [
-                {"action": "remove", "activity_id": "closed"},
-            ], "charges": [ledger_item(fee["id"], fee["amount_cny"], "planned")], "refunds": prior["refunds"]}],
+            "options": [{"option_id": "grounded", **prepared}],
         }
         result = screening("WF_Replan", query, proposal, "proposal")
         assert result["status"] == "ready_for_backend_verification", result
