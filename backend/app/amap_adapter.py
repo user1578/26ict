@@ -40,6 +40,26 @@ def optional_text(value) -> str | None:
     return value
 
 
+def parse_places(result: dict) -> list[Place]:
+    rows = result["pois"]
+    if not isinstance(rows, list):
+        raise ValueError("invalid pois")
+    places = []
+    for row in rows:
+        if not isinstance(row["id"], str) or not row["id"].strip():
+            raise ValueError("missing poi id")
+        position = optional_text(row.get("location"))
+        location = None
+        if position:
+            lon, lat = position.split(",")
+            location = Coordinates(longitude=lon, latitude=lat)
+        places.append(Place(poi_id="amap:" + row["id"], name=row["name"],
+                            address=optional_text(row.get("address")), location=location,
+                            category=optional_text(row.get("type")), district=optional_text(row.get("adname")),
+                            indoor=True if "博物馆" in str(row.get("type", "")) else None))
+    return places
+
+
 def city_from_district(district: str) -> str | None:
     rest = re.sub(r'^.+?(?:自治区|省)', '', district).removeprefix('直辖县级行政区划')
     city = re.match(r'.+?(?:自治州|地区|市|盟|特别行政区)', rest)
@@ -99,26 +119,25 @@ class AmapAdapter:
                 params.update(location=body.location.amap_value(), radius=body.radius_meters, sortrule="distance")
             if body.types:
                 params["types"] = body.types
-            result = self._get(path, params)
-            places = []
-            rows = result["pois"]
-            if not isinstance(rows, list):
-                raise ValueError("invalid pois")
-            for row in rows:
-                if not isinstance(row["id"], str) or not row["id"].strip():
-                    raise ValueError("missing poi id")
-                position = optional_text(row.get("location"))
-                location = None
-                if position:
-                    lon, lat = position.split(",")
-                    location = Coordinates(longitude=lon, latitude=lat)
-                places.append(Place(poi_id="amap:" + row["id"], name=row["name"],
-                                    address=optional_text(row.get("address")), location=location,
-                                    category=optional_text(row.get("type")),
-                                    district=optional_text(row.get("adname")),
-                                    indoor=True if "博物馆" in str(row.get("type", "")) else None))
+            places = parse_places(self._get(path, params))
             return ToolResult(status="PASS", code="ok", message="候选地点仅供选择；开放、票价和预约需另查规则",
                               evidence=self.http.evidence("amap", BASE + path), data=places[:body.limit])
+        except ProviderFailure as failure:
+            return unknown("amap", BASE + path, failure)
+        except (KeyError, ValueError, TypeError, AttributeError, InvalidOperation, ValidationError):
+            return unknown("amap", BASE + path, ProviderFailure("invalid_provider_data", "高德地点数据不完整或格式错误"))
+
+    def get_place(self, poi_id: str) -> ToolResult[list[Place]]:
+        path = "/place/detail"
+        if re.fullmatch(r"amap:[A-Za-z0-9]+", poi_id) is None:
+            return unknown("amap", None, ProviderFailure("unsupported_poi_id", "正式活动缺少可查询的高德地点ID"))
+        try:
+            places = parse_places(self._get(path, {"id": poi_id.removeprefix("amap:")}))
+            matches = [place for place in places if place.poi_id == poi_id and place.location]
+            if len(matches) != 1:
+                raise ProviderFailure("poi_not_found", "高德未返回该地点的唯一坐标")
+            return ToolResult(status="PASS", code="ok", message="已按正式活动的地点ID查询坐标",
+                              evidence=self.http.evidence("amap", BASE + path), data=matches)
         except ProviderFailure as failure:
             return unknown("amap", BASE + path, failure)
         except (KeyError, ValueError, TypeError, AttributeError, InvalidOperation, ValidationError):

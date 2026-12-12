@@ -1,5 +1,8 @@
 from copy import deepcopy
+from datetime import date, datetime, timedelta, timezone
 import json
+from pathlib import Path
+import runpy
 
 import httpx
 import pytest
@@ -7,7 +10,9 @@ from fastapi.testclient import TestClient
 
 from app import agentarts_planning
 from app.agentarts_client import invoke_agentarts
+from app.external_api import provider_http
 from app.main import app
+from app.provider_http import ProviderHTTP
 from app.recommendation_api import recommendation_engine
 
 
@@ -256,7 +261,7 @@ def setup_replan(client):
     original["charges"] = [ledger_item("paid", "20.00", "paid")]
     original["charges"].append(ledger_item("estimate-recommendation", "25.00", "planned"))
     original["refunds"] = [ledger_item("pending", "5.00", "pending")]
-    original["financial_evidence"] = {"paid": "mock:ticket", "pending": "mock:refund"}
+    original["financial_evidence"].update(paid="mock:ticket", pending="mock:refund")
     create = client.post("/api/trips", json={
         "request_id": "create", "trip_id": "test-trip", "title": "Test",
         "city": INPUT["city"], "start_date": DAY, "end_date": DAY, "party_size": 2,
@@ -309,12 +314,17 @@ def test_replan_only_uses_matching_current_snapshot_without_writes(client, monke
         assert any(leg["from_id"] == "keep" and leg["to_id"] == moved["activity_id"] for leg in query["travel_legs"])
         added = query["planned_charge_options"][0]
         assert added["id"] != "estimate-recommendation" and added["amount_cny"] == "30.00"
+        assert query["evidence"][added["cost_evidence_ref"]]["verification_status"] == (
+            "unverified" if scenario == "uncertain_ledger" else "source_reported"
+        )
         plan = {
             **before, "activities": [
                 before["activities"][0],
                 {**before["activities"][1], "start_at": moved["start_at"], "end_at": moved["end_at"]},
             ],
             "charges": [before["charges"][0], ledger_item(added["id"], added["amount_cny"], "planned")],
+            "financial_evidence": {key: before["financial_evidence"][key] for key in ("paid", "pending")}
+            | {added["id"]: added["cost_evidence_ref"]},
         }
         if scenario == "tampered_lock":
             plan["activity_evidence"]["keep"] = "invented-proof"
@@ -363,3 +373,202 @@ def test_replan_rejects_party_size_conflict_before_sending_to_a(client, monkeypa
     response = client.post("/api/trips/test-trip/recommendations", json={**INPUT, "party_size": 1})
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "planning_context_conflict"
+
+
+@pytest.mark.parametrize("scenario", ["replacement", "late_connection", "unverified_rule", "unknown_weather",
+                                      "missing_fare", "over_budget", "unverified_event"])
+def test_double_event_replan_discovers_grounded_replacement_and_confirms_only_latest_draft(
+    client, monkeypatch, tmp_path, scenario,
+):
+    # Transport fixtures exercise the adapters and the published deterministic nodes with no network calls.
+    station, history, delayed, closed, unknown, booked, expensive, replacement = (
+        "B000000000", "B000000001", "B000000002", "B000000003", "B000000004", "B000000005", "B000000006", "B000000007",
+    )
+    places = {key: {"id": key, "name": f"地点{index}", "location": f"120.{index:03d},30.000", "type": "博物馆"}
+              for index, key in enumerate((station, history, delayed, closed, unknown, booked, expensive, replacement))}
+    places[replacement]["location"] = "120.007,30.012"
+    forecast_date = date.fromisoformat(DAY)
+    next_day = forecast_date + timedelta(days=1)
+    now = datetime.fromisoformat(timestamp("08:00")).astimezone(timezone.utc)
+    weather = {"condition": {"text": "晴", "code": "100"}, "wind": {"speed": {"value": 2, "unit": "m/s"}},
+               "precipitation": {"amount": {"value": 0, "unit": "mm"}}}
+    calls = []
+
+    def provider_response(request):
+        path, params = request.url.path, request.url.params
+        calls.append((path, params))
+        if path == "/v3/place/text":
+            ids = [station] if params["keywords"] == INPUT["arrival_station"] else [history, delayed]
+        elif path == "/v3/place/detail":
+            ids = [params["id"]]
+        elif path == "/v3/place/around":
+            assert params["location"] == "120.003000,30.000000"
+            ids = [closed, unknown, booked, expensive, replacement]
+        elif path == "/v3/direction/transit/integrated":
+            route = {"duration": "600", "distance": "900", "segments": [{"walking": {"duration": "120"}}]}
+            if scenario != "missing_fare" or params["origin"] != "120.007000,30.012000":
+                route["cost"] = "2.00"
+            return httpx.Response(200, json={"status": "1", "route": {"transits": [route]}})
+        elif path.startswith("/weather/v1/daily/"):
+            if scenario == "unknown_weather" and "/30.01/" in path:
+                return httpx.Response(200, json={"metadata": {"attributions": []}, "days": []})
+            return httpx.Response(200, json={"metadata": {"attributions": []}, "days": [{
+                "forecastStartTime": timestamp("00:00"), "forecastEndTime": f"{next_day}T00:00:00+08:00",
+                "temperatureMax": {"value": 26, "unit": "°C"}, "temperatureMin": {"value": 18, "unit": "°C"},
+                "daytime": {**weather, "forecastStartTime": timestamp("07:00"), "forecastEndTime": timestamp("19:00")},
+                "nighttime": {**weather, "forecastStartTime": timestamp("19:00"),
+                              "forecastEndTime": f"{next_day}T07:00:00+08:00"},
+            }]})
+        else:
+            pytest.fail(f"unexpected fixture provider path: {path}")
+        return httpx.Response(200, json={"status": "1", "pois": [places[key] for key in ids]})
+
+    records = [
+        {"poi_id": f"amap:{key}", "opening_status": "confirmed_open", "booking_required": key == booked,
+         "booking_note": "须另行预约" if key == booked else None,
+         "ticket_price_cny": "60.00" if key == expensive or (key == replacement and scenario == "over_budget") else "2.50",
+         "valid_from": timestamp("09:00"), "valid_until": timestamp("17:00"), "retrieved_at": now.isoformat(),
+         "source_ref": f"https://rules.example.test/{key}", "data_type": "real",
+         "verification_status": "unverified" if key == replacement and scenario == "unverified_rule" else "verified"}
+        for key in (history, delayed, closed, booked, expensive, replacement)
+    ]
+    rules_path = tmp_path / "places.json"
+    rules_path.write_text(json.dumps({"records": records}), encoding="utf-8")
+    monkeypatch.setenv("TRAVELGUARD_RULES_PATH", str(rules_path))
+    monkeypatch.setenv("AMAP_API_KEY", "fixture-map-key")
+    monkeypatch.setenv("QWEATHER_API_KEY", "fixture-weather-key")
+    monkeypatch.setenv("QWEATHER_API_HOST", "test.qweatherapi.com")
+    for module in ("app.qweather_adapter", "app.place_rules", "app.provider_http"):
+        monkeypatch.setattr(f"{module}.utc_now", lambda: now)
+
+    def fixture_provider():
+        with httpx.Client(transport=httpx.MockTransport(provider_response)) as http:
+            yield ProviderHTTP(http)
+
+    monkeypatch.setitem(app.dependency_overrides, provider_http, fixture_provider)
+    activities = [activity("history", f"amap:{history}", "09:30", "10:00"),
+                  activity("delayed", f"amap:{delayed}", "10:30", "11:00", 10),
+                  activity("closed", f"amap:{closed}", "12:30", "13:00", 10)]
+    original = candidate(*activities)["plan"]
+    original["charges"][0]["amount_cny"] = "35.00"
+    original["refunds"] = [ledger_item("pending", "5.00", "pending")]
+    original["financial_evidence"]["pending"] = "https://receipts.example.test/pending"
+    trip = "/api/trips/closure-replan"
+    created = client.post("/api/trips", json={
+        "request_id": "create-closure-trip", "trip_id": "closure-replan", "title": "fixture",
+        "city": INPUT["city"], "start_date": DAY, "end_date": DAY, "party_size": 2,
+        "budget_cny": "55.00", "max_walking_minutes_per_leg": 20, "return_deadline": timestamp("17:00"),
+        "locked_activity_ids": ["history"], "plan": original,
+    })
+    assert created.status_code == 201, created.text
+    delay_start, delay_end = ("12:05", "12:35") if scenario == "late_connection" else ("11:00", "11:30")
+    assert client.put(f"{trip}/events/delay", json={
+        "request_id": "delay-report", "expected_event_revision": 0, "kind": "train_delay", "activity_id": "delayed",
+        "earliest_start_at": timestamp(delay_start), "source": "reported", "verification_status": "verified",
+        "evidence_ref": "https://events.example.test/delay",
+    }).status_code == 200
+    old_plan = deepcopy(original)
+    old_plan["activities"][1].update(start_at=timestamp(delay_start), end_at=timestamp(delay_end))
+    if scenario == "late_connection":
+        old_plan["activities"][2].update(start_at=timestamp("12:45"), end_at=timestamp("13:15"))
+    old_tokens = {"base_version": 1, "event_revision": 1, "history_revision": 0}
+    old_draft = client.post(f"{trip}/drafts", json={
+        **old_tokens, "request_id": "old-draft", "draft_id": "old", "handled_event_ids": ["delay"], "plan": old_plan,
+    })
+    assert old_draft.json()["validation"]["overall"] == "PASS"
+    assert client.put(f"{trip}/events/closure", json={
+        "request_id": "closure-report", "expected_event_revision": 1, "kind": "poi_closed", "poi_id": f"amap:{closed}",
+        "effective_at": timestamp("12:00"), "source": "reported",
+        "verification_status": "unverified" if scenario == "unverified_event" else "verified",
+        "evidence_ref": "https://events.example.test/closure",
+    }).status_code == 200
+    rejected = client.post(f"{trip}/drafts/old/confirm", json={
+        **old_tokens, "request_id": "confirm-old", "confirmed_by": "fixture", "user_confirmed": True,
+    })
+    assert rejected.status_code == 409
+    assert client.get(f"{trip}/drafts/old").json()["status"] == "stale"
+
+    screening = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests/test_agentarts_backup_acceptance.py"))["run_screening"]
+
+    def handler(query):
+        assert scenario != "unverified_event", "待核实事件不能触发正式模型调用"
+        assert query["data_mode"] == "real" and query["event_revision"] == 2
+        assert {e["event_id"] for e in query["active_events"]} == {"delay", "closure"}
+        facts = {a["poi_id"]: a for a in query["available_activities"]}
+        assert not {f"amap:{p}" for p in (unknown, booked, expensive)} & facts.keys()
+        if scenario not in ("replacement", "late_connection"):
+            assert f"amap:{replacement}" not in facts
+            return {**upstream_batch(query), "status": "needs_information"}
+        assert f"amap:{replacement}" in facts
+        new = facts[f"amap:{replacement}"]
+        moved = facts[f"amap:{delayed}"]
+        assert new["start_at"] == timestamp("12:45" if scenario == "late_connection" else "12:30")
+        assert new["opening_status"] == "confirmed_open" and new["booking_required"] is False
+        assert new["cost_cny"] == "5.00"
+        assert new["weather_required"] is True and new["weather_status"] == "PASS"
+        assert query["evidence"][new["weather_evidence_ref"]]["data"]["risk_check"] == "PASS"
+        assert new["opening_evidence_ref"] in query["evidence"] and new["cost_evidence_ref"] in query["evidence"]
+        edges = {(leg["from_id"], leg["to_id"]): leg for leg in query["travel_legs"]}
+        for edge in ((moved["id"], new["id"]), (new["id"], f"amap:{station}")):
+            leg = edges[edge]
+            assert leg["departure_at"] and leg["arrival_at"] and leg["cost_cny"] == "4.00"
+            assert leg["route_evidence_ref"] in query["evidence"] and leg["cost_evidence_ref"] in query["evidence"]
+        assert query["replaceable_planned_charge_ids"] == ["estimate-recommendation"]
+        fee = next(item for item in query["planned_charge_options"] if new["id"] in item["activity_ids"])
+        assert fee["amount_cny"] == "35.00"
+        prior = query["current_plan"]
+        schedule = [
+            {"activity_id": aid, "poi_id": item["poi_id"], "start_time": item["start_at"],
+             "end_time": item["end_at"], "action": action}
+            for aid, item, action in (("history", prior["activities"][0], "keep"),
+                                      ("delayed", moved, "reschedule"), ("new-visit", new, "new_candidate"))
+        ]
+        proposal = {
+            "trip_id": query["trip_id"], "base_version": 1, "event_revision": 2, "history_revision": 0,
+            "data_mode": "real", "draft_status": "awaiting_confirmation", "event_ids": ["closure", "delay"],
+            "options": [{"option_id": "grounded", "proposed_schedule": schedule, "changes": [
+                {"action": "remove", "activity_id": "closed"},
+            ], "charges": [ledger_item(fee["id"], fee["amount_cny"], "planned")], "refunds": prior["refunds"]}],
+        }
+        result = screening("WF_Replan", query, proposal, "proposal")
+        assert result["status"] == "ready_for_backend_verification", result
+        assert result["options"][0]["budget"]["total_cost_cny"] == "35.00"
+        return result
+
+    install_upstream(monkeypatch, handler)
+    response = client.post(f"{trip}/recommendations", json={**INPUT, "allowed_modes": ["transit"]})
+    assert response.status_code == 200
+    result = response.json()
+    if scenario not in ("replacement", "late_connection"):
+        assert result["agentarts_connected"] is False
+        assert result["agentarts_status"] == ("insufficient_evidence" if scenario == "unverified_event" else "no_usable_candidate")
+        if scenario == "unverified_event":
+            assert all(c["validation"]["overall"] != "PASS" for c in result["candidates"])
+        else:
+            assert all(f"amap:{replacement}" not in [a["poi_id"] for a in c["plan"]["activities"]]
+                       for c in result["candidates"])
+        assert client.get(trip).json()["current_version"] == 1
+        return
+    assert result["agentarts_status"] == "validated"
+    plan = result["candidates"][0]["plan"]
+    assert [a["poi_id"] for a in plan["activities"]] == [f"amap:{p}" for p in (history, delayed, replacement)]
+    assert plan["activities"][0] == original["activities"][0]
+    assert plan["activity_evidence"]["history"] == original["activity_evidence"]["history"]
+    assert plan["refunds"] == original["refunds"]
+    assert result["candidates"][0]["known_cost_cny"] == "35.00"
+    assert any(path == "/v3/place/detail" and params["id"] == closed for path, params in calls)
+    assert len([1 for path, _ in calls if path == "/v3/place/around"]) <= 2
+    new_tokens = {**old_tokens, "event_revision": 2}
+    draft = client.post(f"{trip}/drafts", json={
+        **new_tokens, "request_id": "new-draft", "draft_id": "new", "handled_event_ids": ["closure", "delay"], "plan": plan,
+    })
+    assert draft.json()["validation"]["overall"] == "PASS"
+    assert client.get(trip).json()["current_version"] == 1
+    confirmed = client.post(f"{trip}/drafts/new/confirm", json={
+        **new_tokens, "request_id": "confirm-new", "confirmed_by": "fixture", "user_confirmed": True,
+    })
+    assert confirmed.status_code == 200
+    assert confirmed.json()["version"] == 2
+    versions = client.get(f"{trip}/versions").json()
+    assert [version["version"] for version in versions] == [1, 2]
+    assert versions[0]["plan"] == original

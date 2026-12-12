@@ -1,5 +1,6 @@
 """Use AgentArts proposals only where the recommendation engine has grounded facts."""
 
+from datetime import datetime, timedelta
 from decimal import Decimal
 import os
 import re
@@ -10,7 +11,7 @@ from pydantic import ValidationError
 from .agentarts_client import AgentArtsError, AgentArtsSettings, invoke_agentarts
 from .agentarts_response import AgentArtsExecutionError, parse_agentarts_response
 from .logic import calculate_budget
-from .recommendations import RecommendationInput, stamp
+from .recommendations import RECOMMENDATION_ESTIMATE_REF, RecommendationInput, stamp
 from .schemas import Status
 from .travel_schemas import TravelPlan, TripConstraints, TripView
 from .travel_store import TravelStore
@@ -32,6 +33,15 @@ def _eligible(candidate: dict, trip: TripView | None, locked_ids: set[str]) -> b
         return False
     if not candidate["plan"]["arrival_at_return_station"]:
         return False
+    if trip:
+        previous = {a.id: a.poi_id for a in trip.current_plan.plan.activities}
+        replacements = {a["id"] for a in candidate["plan"]["activities"] if previous.get(a["id"]) != a["poi_id"]}
+        for day in candidate["days"]:
+            forecast = day.get("weather") or {}
+            if day["activity_id"] in replacements and (
+                forecast.get("status") != "PASS" or (forecast.get("data") or {}).get("risk_check") != "PASS"
+            ):
+                return False
     return all(
         (day.get("weather") is None or _real_source(day["weather"]["evidence"]))
         and (day["activity_id"] in locked_ids or (
@@ -60,11 +70,13 @@ def _signature(plan: TravelPlan, existing_ids: set[str]) -> tuple:
 
 def _route(origin: str, destination: str, leg: dict, party_size: int) -> dict:
     selected = leg["selected"]
+    departure = leg.get("departure_at")
+    duration = selected["duration_minutes"]
     return {
         "from_id": origin, "to_id": destination, "mode": selected["mode"],
         "kind": "return_station" if leg["activity_id"] is None else "local",
-        "travel_minutes": selected["duration_minutes"], "walking_minutes": selected["walking_minutes"],
-        "departure_at": leg.get("departure_at"),
+        "travel_minutes": duration, "walking_minutes": selected["walking_minutes"], "departure_at": departure,
+        "arrival_at": (datetime.fromisoformat(departure) + timedelta(minutes=duration)).isoformat() if departure else None,
         "cost_cny": format(Decimal(selected["cost_cny"]) * party_size, ".2f"),
     }
 
@@ -76,9 +88,11 @@ def _build_query(
     plan_before = trip.current_plan.plan if trip else None
     previous = {a.id: a for a in plan_before.activities} if plan_before else {}
     old_charges = {charge.id: charge for charge in plan_before.charges} if plan_before else {}
+    replaceable = [key for key, charge in old_charges.items() if charge.status == "planned"
+                   and plan_before.financial_evidence.get(key) == RECOMMENDATION_ESTIMATE_REF]
+    arrivals = base.get("arrival_candidates") or []
     facts, routes, evidence = {}, {}, {}
     charges = {}
-    retained_planned_charge_ids = set()
     arrival_costs = []
 
     def proof(kind: str, key: str) -> str:
@@ -90,7 +104,8 @@ def _build_query(
         day_by_id = {day["activity_id"]: day for day in row["days"]}
         leg_by_id = {leg["activity_id"]: leg for leg in row["legs"]}
         arrival_costs.append(Decimal(leg_by_id[plan.activities[0].id]["selected"]["cost_cny"]) * body.party_size)
-        last_id = None
+        last_id = arrivals[0]["poi_id"] if trip and arrivals else None
+        activity_ids = []
         for a in plan.activities:
             day = day_by_id[a.id]
             key = _activity_slot(a)
@@ -100,13 +115,18 @@ def _build_query(
             else:
                 if key not in facts:
                     source_id = f"b-fact-{len(facts) + 1}"
-                    cost = Decimal(day["rules"]["data"]["ticket_price_cny"]) * body.party_size
+                    rule = day["rules"]["data"]
+                    cost = Decimal(rule["ticket_price_cny"]) * body.party_size
+                    opening_ref = proof("opening", source_id)
                     facts[key] = {
                         **a.model_dump(mode="json"), "id": source_id, "activity_id": source_id,
                         "name": (day.get("place") or {}).get("name") or a.poi_id,
-                        "cost_cny": format(cost, ".2f"), "opening_evidence_ref": proof("opening", source_id),
+                        "cost_cny": format(cost, ".2f"), "opening_evidence_ref": opening_ref,
                         "cost_evidence_ref": proof("cost", source_id),
                     }
+                    if trip:
+                        evidence[opening_ref]["data"] = rule
+                        facts[key].update(weather_required=True, weather_status="UNKNOWN")
                 source_id = facts[key]["id"]
             weather = day.get("weather")
             if weather and weather.get("data") is not None:
@@ -114,6 +134,8 @@ def _build_query(
                 evidence[forecast_ref].update(activity_id=source_id, data=weather["data"])
                 if not retained:
                     facts[key]["weather_evidence_ref"] = forecast_ref
+                    if trip:
+                        facts[key]["weather_status"] = weather["data"].get("risk_check", "UNKNOWN")
             if last_id is not None and (last_id, source_id) not in routes:
                 key = f"leg-{len(routes) + 1}"
                 routes[last_id, source_id] = {
@@ -122,6 +144,7 @@ def _build_query(
                     "cost_evidence_ref": proof("cost", key),
                 }
             last_id = source_id
+            activity_ids.append(source_id)
         if (last_id, station) not in routes:
             key = f"leg-{len(routes) + 1}"
             routes[last_id, station] = {
@@ -135,13 +158,15 @@ def _build_query(
             for charge in plan.charges:
                 if charge.status != "planned":
                     continue
-                if charge == old_charges.get(charge.id):
-                    retained_planned_charge_ids.add(charge.id)
+                if charge == old_charges.get(charge.id) and charge.id not in replaceable:
                     continue
                 key = f"b-cost-{profile_number}-{len(charges) + 1}"
+                cost_ref = proof("cost", key)
+                if not row["cost_complete"]:
+                    evidence[cost_ref]["verification_status"] = "unverified"
                 charges[key] = {
                     "id": key, "status": "planned", "amount_cny": format(charge.amount_cny, ".2f"),
-                    "cost_evidence_ref": proof("cost", key),
+                    "cost_evidence_ref": cost_ref, "activity_ids": activity_ids,
                 }
 
     query = {
@@ -166,12 +191,10 @@ def _build_query(
         query.update(
             trip_id=trip.trip_id, formal_version=trip.current_version, event_revision=trip.event_revision,
             history_revision=trip.history_revision, locked_activity_ids=trip.locked_activity_ids,
-            fixed_activity_ids=[], current_plan=before, active_events=events,
+            fixed_activity_ids=[a.id for a in plan_before.activities if a.booking_status == "confirmed"],
+            current_plan=before, active_events=events,
             available_activities=list(facts.values()), planned_charge_options=list(charges.values()),
-            replaceable_planned_charge_ids=[
-                charge.id for charge in plan_before.charges
-                if charge.status == "planned" and charge.id not in retained_planned_charge_ids
-            ],
+            replaceable_planned_charge_ids=replaceable,
         )
     else:
         query.update(

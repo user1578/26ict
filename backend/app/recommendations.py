@@ -18,6 +18,8 @@ from .travel_validation import validate_snapshot
 TZ = timezone(timedelta(hours=8))
 MAX_TRIP_DAYS = 30
 LONG_ROUTE_LOOKUPS = 160
+REPLAN_POI_LOOKUPS = 30
+RECOMMENDATION_ESTIMATE_REF = 'rules-v1:aggregate-estimate'
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Clock = Annotated[str, StringConstraints(pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')]
 PROFILES = [('balanced', '均衡路线', '平衡交通时间、步行、已知费用与天气风险'),
@@ -72,6 +74,8 @@ class RecommendationEngine:
         self.amap, self.weather, self.rules = amap, weather, rules
         self.route_cache = {}
         self.weather_cache = {}
+        self.rule_cache = {}
+        self.nearby_cache = {}
         self.route_limit = None
         self.route_lookups = 0
 
@@ -97,7 +101,14 @@ class RecommendationEngine:
                 location=place.location, coordinate_system='GCJ-02', on_date=day, activity_type='outdoor'))
         return self.weather_cache[key]
 
-    def choose(self, response, profile, body):
+    def rules_for(self, poi_id, start, end):
+        key = (poi_id, start, end)
+        if key not in self.rule_cache:
+            self.rule_cache[key] = self.rules.get_place_rules(PlaceRulesRequest(
+                poi_id=poi_id, visit_start_at=start, visit_end_at=end))
+        return self.rule_cache[key]
+
+    def choose(self, response, profile, body, *, require_priced=False):
         choices = []
         if response:
             for result in response.results:
@@ -110,6 +121,8 @@ class RecommendationEngine:
                         continue
                     duration = ceil(route.duration_seconds/60)
                     cost = route.cost_cny
+                    if require_priced and (cost is None or walking is None):
+                        continue
                     score = duration + (walking if walking is not None else 100)* (6 if profile == 'less_walking' else 2)
                     score += float(cost or 0) * (2 if profile == 'balanced' else .5)
                     if cost is None:
@@ -193,13 +206,71 @@ class RecommendationEngine:
         return bool(known) and body.max_walking_minutes_per_leg is not None and all(
             r.walking_seconds is not None and ceil(r.walking_seconds/60)>body.max_walking_minutes_per_leg for r in known)
 
+    def replacement_places(self, body, anchor, pool, searches, profile):
+        nearby = []
+        if anchor and anchor.location:
+            if anchor.poi_id not in self.nearby_cache and len(self.nearby_cache) < REPLAN_POI_LOOKUPS:
+                keywords = '博物馆' if anchor.indoor is True else '风景名胜'
+                result = self.amap.search_places(SearchPlacesRequest(
+                    city=body.city, keywords=keywords, location=anchor.location, limit=12))
+                searches.append(result)
+                self.nearby_cache[anchor.poi_id] = result.data or []
+            nearby = self.nearby_cache.get(anchor.poi_id, [])
+        options = {p.poi_id: p for p in [*pool, *nearby] if p.location}
+        return sorted(options.values(), key=lambda p: (
+            profile == 'weather' and p.indoor is not True, self.distance_order(anchor, p), p.poi_id))
+
+    def replacement_rule(self, poi_id, start, end):
+        rule = self.rules_for(poi_id, start, end)
+        data = rule.data
+        if (rule.status == 'PASS' and data and data.opening_status == 'confirmed_open'
+                and data.booking_required is False and data.ticket_price_cny is not None):
+            return data
+        return None
+
+    def verified_replacement(self, options, body, profile, start, end, origin, departure, onward, budget_left, closures):
+        day = start.astimezone(TZ).date()
+        duration = end - start
+        earliest = max(start, departure)
+        latest_end = stamp(day, '18:00')
+        for place in options:
+            # Screen rules before querying routes, then verify the full interval at the actual arrival time.
+            rule = self.replacement_rule(place.poi_id, earliest, earliest + duration)
+            if rule is None or rule.ticket_price_cny * body.party_size > budget_left:
+                continue
+            forecast = self.weather_on(day, place)
+            if not forecast or forecast.status != 'PASS' or not forecast.data or forecast.data.risk_check != 'PASS':
+                continue
+            inbound = self.choose(self.route(origin, place, body, departure), profile, body, require_priced=True)
+            if not inbound:
+                continue
+            visit_start = max(earliest, departure + timedelta(minutes=inbound['duration_minutes']))
+            visit_end = visit_start + duration
+            if visit_end > min(latest_end, closures.get(place.poi_id, latest_end)):
+                continue
+            rule = self.replacement_rule(place.poi_id, visit_start, visit_end)
+            if rule is None:
+                continue
+            per_person = rule.ticket_price_cny + Decimal(inbound['cost_cny'])
+            if onward:
+                destination, deadline = onward
+                outbound = self.choose(self.route(place, destination, body, visit_end), profile, body, require_priced=True)
+                if not outbound or (deadline and visit_end + timedelta(minutes=outbound['duration_minutes']) > deadline):
+                    continue
+                per_person += Decimal(outbound['cost_cny'])
+            if per_person * body.party_size <= budget_left:
+                return place, visit_start, visit_end
+        return None
+
     def recommend(self, body, trip=None, *, route_limit=None, local_segment=False, requires_return=True):
         # A fresh engine is used for each request; maps and rules aren't persisted as trusted facts.
         self.route_cache.clear()
         self.weather_cache.clear()
+        self.rule_cache.clear()
+        self.nearby_cache.clear()
         days = [body.start_date+timedelta(days=i) for i in range((body.end_date-body.start_date).days+1)]
         long_trip = len(days) > 7
-        self.route_limit = route_limit if route_limit is not None else LONG_ROUTE_LOOKUPS if long_trip else None
+        self.route_limit = route_limit if route_limit is not None else LONG_ROUTE_LOOKUPS if long_trip or trip else None
         self.route_lookups = 0
         terms = dict.fromkeys((body.keywords, '博物馆'))
         searches = [self.amap.search_places(SearchPlacesRequest(city=body.city, keywords=term,
@@ -217,6 +288,7 @@ class RecommendationEngine:
             stations.append((result.data or [None])[0])
         arrival = stations[0]
         returning = stations[1] if requires_return else None
+        arrival_search, return_search = searches[-2:]
         lodging=None
         if body.lodging_poi_id and body.lodging_name:
             stay=self.amap.search_places(SearchPlacesRequest(city=body.city,keywords=body.lodging_name,limit=10))
@@ -224,64 +296,65 @@ class RecommendationEngine:
         pool = list(places.values())[:50 if long_trip else 18]
         if lodging:
             places[lodging.poi_id]=lodging
+        originals = {a.id: a for a in trip.current_plan.plan.activities} if trip else {}
+        original_pois = dict.fromkeys(a.poi_id for a in originals.values())
+        locked = set(trip.locked_activity_ids) if trip else set()
+        pinned = locked | {a.id for a in originals.values() if a.booking_status == 'confirmed'}
+        closures, delays = {}, {}
+        if trip:
+            for event in trip.events:
+                if not event.active:
+                    continue
+                if event.kind == 'poi_closed':
+                    closures[event.poi_id] = min(closures.get(event.poi_id, event.effective_at), event.effective_at)
+                else:
+                    delays[event.activity_id] = max(delays.get(event.activity_id, event.earliest_start_at), event.earliest_start_at)
+            affected = [a.poi_id for a in originals.values() if a.poi_id in closures or a.id in delays]
+            missing = [poi for poi in dict.fromkeys([*affected, *original_pois])
+                       if poi not in places and poi.startswith('amap:')]
+            for poi_id in missing[:REPLAN_POI_LOOKUPS]:
+                result = self.amap.get_place(poi_id)
+                searches.append(result)
+                if result.data:
+                    places[poi_id] = result.data[0]
+        protected = pinned | delays.keys()
         candidates = []
         for index, (profile, label, reason) in enumerate(PROFILES):
+            replacements = set()
+            used_pois = set(original_pois)
+            used_ids = set(originals)
             if trip:
                 plan = json_value(trip.current_plan.plan)
-                active = [e for e in trip.events if e.active]
-                locked = set(trip.locked_activity_ids)
-                used = {a['poi_id'] for a in plan['activities']}
-                closed = {e.poi_id for e in active if e.kind == 'poi_closed'}
-                for event in active:
-                    if event.kind == 'poi_closed':
-                        for activity in list(plan['activities']):
-                            if activity['poi_id'] != event.poi_id or datetime.fromisoformat(activity['end_at']) <= event.effective_at:
-                                continue
-                            if activity['id'] in locked:
-                                continue  # validator records the conflict; history remains immutable
-                            alternatives = [p for p in pool if p.poi_id not in used | closed]
-                            if index == 1 or not alternatives:
-                                plan['activities'].remove(activity)
-                                plan['activity_evidence'].pop(activity['id'], None)
-                            else:
-                                replacement = sorted(alternatives, key=lambda p:(p.indoor is not True, p.poi_id))[0 if index == 2 else -1]
-                                old_id = activity['id']
-                                activity['id'] = old_id[:100]+'-alt-'+str(index)
-                                activity['poi_id'] = replacement.poi_id
-                                activity['booking_status'] = 'unknown'
-                                activity['opening_status'] = 'unknown'
-                                activity['transport_minutes_from_previous'] = None
-                                activity['walking_minutes_from_previous'] = None
-                                plan['activity_evidence'].pop(old_id, None)
-                                used.add(replacement.poi_id)
-                    else:
-                        for activity in plan['activities']:
-                            if activity['id'] == event.activity_id and activity['id'] not in locked:
-                                start = datetime.fromisoformat(activity['start_at'])
-                                if start < event.earliest_start_at:
-                                    duration = datetime.fromisoformat(activity['end_at'])-start
-                                    activity['start_at'] = event.earliest_start_at.isoformat()
-                                    activity['end_at'] = (event.earliest_start_at+duration).isoformat()
-                delays = [e for e in active if e.kind == 'train_delay']
-                if delays:
-                    target = next((a for a in plan['activities'] if a['id']==delays[0].activity_id), None)
-                    if target:
-                        day = datetime.fromisoformat(target['start_at']).astimezone(TZ).date()
-                        if index == 1:
-                            optional = [a for a in plan['activities'] if a['id'] != target['id']
-                                and a['id'] not in locked and a['booking_status'] != 'confirmed'
-                                and datetime.fromisoformat(a['start_at']).astimezone(TZ).date()==day]
-                            if optional:
-                                removed=optional[-1]
-                                plan['activities'].remove(removed)
-                                plan['activity_evidence'].pop(removed['id'],None)
-                        if index == 2 and target['id'] not in locked and target['booking_status'] != 'confirmed':
-                            start=datetime.fromisoformat(target['start_at'])
-                            target['end_at']=min(datetime.fromisoformat(target['end_at']),start+timedelta(minutes=60)).isoformat()
+                # Resolve all delays before testing closure windows, irrespective of event order.
+                for activity in plan['activities']:
+                    earliest = delays.get(activity['id'])
+                    if earliest is None or activity['id'] in pinned:
+                        continue
+                    start = datetime.fromisoformat(activity['start_at'])
+                    if earliest > start:
+                        duration = datetime.fromisoformat(activity['end_at']) - start
+                        if profile == 'weather':
+                            duration = min(duration, timedelta(minutes=60))
+                        activity['start_at'] = earliest.isoformat()
+                        activity['end_at'] = (earliest + duration).isoformat()
+                if profile == 'less_walking':
+                    removed = [a for a in plan['activities'] if a['id'] not in protected
+                               and a['poi_id'] in closures and datetime.fromisoformat(a['end_at']) > closures[a['poi_id']]]
+                    if not removed and delays:
+                        target = next((a for a in plan['activities'] if a['id'] in delays), None)
+                        if target:
+                            day = datetime.fromisoformat(target['start_at']).astimezone(TZ).date()
+                            optional = [a for a in plan['activities'] if a['id'] not in protected
+                                        and datetime.fromisoformat(a['start_at']).astimezone(TZ).date() == day]
+                            removed = optional[-1:]
+                    for activity in removed:
+                        plan['activities'].remove(activity)
+                        plan['activity_evidence'].pop(activity['id'], None)
                 activities = plan['activities']
                 if lodging:
+                    used_pois.add(lodging.poi_id)
                     for stay in activities:
-                        if stay['id'].endswith('-stay') and stay['id'] not in locked:
+                        if stay['id'].endswith('-stay') and stay['id'] not in pinned:
                             stay['poi_id']=lodging.poi_id
                     for day_index, day in enumerate(days[:-1]):
                         current=[a for a in activities if datetime.fromisoformat(a['start_at']).astimezone(TZ).date()==day]
@@ -303,6 +376,10 @@ class RecommendationEngine:
             legs, day_views = [], []
             known_transport = Decimal(0)
             known_tickets = Decimal(0)
+            preserved = [c for c in plan['charges'] if not (c['status'] == 'planned'
+                         and plan['financial_evidence'].get(c['id']) == RECOMMENDATION_ESTIMATE_REF)]
+            fixed_cost = (sum((Decimal(c['amount_cny']) for c in preserved), Decimal(0))
+                          - sum((Decimal(r['amount_cny']) for r in plan['refunds'] if r['status'] == 'received'), Decimal(0)))
             incomplete_cost = body.other_costs_cny is None
             uncertain = False
             dangerous = False
@@ -313,10 +390,8 @@ class RecommendationEngine:
             if body.lodging_poi_id and not lodging:
                 uncertain=True
                 unverified.append('所选住宿地点未能重新取得，住宿往返路线未知。')
-            for activity in activities:
-                original = None
-                if trip:
-                    original = next((a for a in trip.current_plan.plan.activities if a.id == activity['id']), None)
+            for position, activity in enumerate(activities):
+                original = originals.get(activity['id'])
                 place = places.get(activity['poi_id'])
                 start = datetime.fromisoformat(activity['start_at'])
                 end = datetime.fromisoformat(activity['end_at'])
@@ -325,8 +400,45 @@ class RecommendationEngine:
                 departure=datetime.fromisoformat(last['end_at']) if last else stamp(body.start_date,body.arrival_time)
                 if departure.astimezone(TZ).date()!=start.astimezone(TZ).date():
                     departure=stamp(start.astimezone(TZ).date(),'08:30')
+                cutoff = closures.get(activity['poi_id'])
+                if (cutoff is not None and end > cutoff and activity['id'] not in protected
+                        and not activity['id'].endswith('-stay') and profile != 'less_walking'):
+                    onward = None
+                    if position + 1 < len(activities):
+                        following = activities[position + 1]
+                        next_start = datetime.fromisoformat(following['start_at'])
+                        next_end = datetime.fromisoformat(following['end_at'])
+                        if (next_start.astimezone(TZ).date() == start.astimezone(TZ).date()
+                                and next_end <= closures.get(following['poi_id'], next_end)):
+                            onward = (places.get(following['poi_id']), next_start)
+                    elif requires_return:
+                        onward = (returning, trip.constraints.return_deadline)
+                    options = [p for p in self.replacement_places(body, place or origin, pool, searches, profile)
+                               if p.poi_id not in used_pois and end <= closures.get(p.poi_id, end)]
+                    budget_left = body.budget_cny - fixed_cost - known_transport - known_tickets - (body.other_costs_cny or Decimal(0))
+                    verified = self.verified_replacement(
+                        options, body, profile, start, end, origin, departure, onward, budget_left, closures)
+                    if verified:
+                        replacement, start, end = verified
+                        old_id = activity['id']
+                        prefix = new_id = f'{old_id[:100]}-alt-{index}'
+                        suffix = 1
+                        while new_id in used_ids:
+                            new_id = f'{prefix}-{suffix}'
+                            suffix += 1
+                        used_ids.add(new_id)
+                        used_pois.add(replacement.poi_id)
+                        replacements.add(new_id)
+                        activity.update(id=new_id, poi_id=replacement.poi_id, start_at=start.isoformat(),
+                                        end_at=end.isoformat(), opening_status='unknown', booking_status='unknown')
+                        plan['activity_evidence'].pop(old_id, None)
+                        place = places[replacement.poi_id] = replacement
+                        original = None
+                    else:
+                        unverified.append('受闭馆影响的游览未找到开放、预约、费用、天气和路线均可核实的替代地点。')
                 response = self.route(origin, place, body, departure)
-                selected = self.choose(response, profile, body)
+                selected = self.choose(response, profile, body, require_priced=(
+                    activity['id'] in replacements or bool(last and last['id'] in replacements)))
                 leg = {'from_name':origin.name if origin else '坐标未知', 'to_name':place.name if place else activity['poi_id'],
                        'activity_id':activity['id'], 'selected':selected,
                        'options':json_value(response) if response else None, 'date':start.date().isoformat(), 'departure_at':departure.isoformat()}
@@ -336,7 +448,7 @@ class RecommendationEngine:
                     incoming_walk=selected['walking_minutes']
                     earliest = departure+timedelta(minutes=travel)
                     if start < earliest:
-                        if not trip or activity['id'] not in trip.locked_activity_ids:
+                        if activity['id'] not in pinned:
                             start = earliest
                             if activity['id'].endswith('-stay'):
                                 if start >= end:
@@ -347,7 +459,7 @@ class RecommendationEngine:
                             activity['start_at'],activity['end_at'] = start.isoformat(),end.isoformat()
                         else:
                             dangerous=True
-                            unverified.append('当前交通估算与锁定活动的固定时间冲突；历史活动保持原样。')
+                            unverified.append('当前交通估算与锁定或已预约活动的固定时间冲突。')
                     if not trip or activity['id'] not in trip.locked_activity_ids:
                         activity['transport_minutes_from_previous'] = travel if last else None
                         activity['walking_minutes_from_previous'] = incoming_walk if last else None
@@ -370,7 +482,7 @@ class RecommendationEngine:
                         activity['transport_minutes_from_previous'] = None
                         activity['walking_minutes_from_previous'] = None
                 # Locked and unchanged booked facts must not be fabricated or changed by refreshed rules.
-                rule = self.rules.get_place_rules(PlaceRulesRequest(poi_id=activity['poi_id'], visit_start_at=start, visit_end_at=end))
+                rule = self.rules_for(activity['poi_id'], start, end)
                 if not trip or activity['id'] not in trip.locked_activity_ids:
                     activity['opening_status'] = rule.data.opening_status if rule.status=='PASS' and rule.data else 'unknown'
                     activity['booking_required'] = rule.data.booking_required is not False if rule.data else True
@@ -417,7 +529,7 @@ class RecommendationEngine:
                 departure = datetime.fromisoformat(last['end_at'])
                 early = departure.astimezone(TZ).date() < body.end_date
                 response = None if (long_trip or local_segment) and early else self.route(places.get(last['poi_id']), returning, body, departure)
-                selected = self.choose(response, profile, body)
+                selected = self.choose(response, profile, body, require_priced=last['id'] in replacements)
                 legs.append({'from_name':places[last['poi_id']].name if last['poi_id'] in places else last['poi_id'],
                     'to_name':returning.name if returning else body.return_station, 'activity_id':None,
                     'selected':selected,'options':json_value(response) if response else None,'date':body.end_date.isoformat(),
@@ -442,9 +554,7 @@ class RecommendationEngine:
             plan['arrival_at_return_station'] = arrival_at.isoformat() if arrival_at else None
             known = known_transport + known_tickets + (body.other_costs_cny or Decimal(0))
             # Replace only this engine's tagged planned estimate. External ledgers are preserved.
-            marker='rules-v1:aggregate-estimate'
-            preserved=[c for c in plan['charges'] if not (c['status']=='planned'
-                and plan['financial_evidence'].get(c['id'])==marker)]
+            marker=RECOMMENDATION_ESTIMATE_REF
             if preserved:
                 incomplete_cost=True
                 unverified.append('已有支付或其他费用与本次全量估算的覆盖关系未知；原流水已保留，需对账后才能确认，不能推断重复项已消除。')
@@ -458,8 +568,7 @@ class RecommendationEngine:
             retained_ids={x['id'] for x in plan['charges']+plan['refunds']}
             plan['financial_evidence']={k:v for k,v in plan['financial_evidence'].items() if k in retained_ids}
             plan['financial_evidence'][estimate_id]=marker
-            known+=sum((Decimal(c['amount_cny']) for c in preserved),Decimal(0))
-            known-=sum((Decimal(r['amount_cny']) for r in plan['refunds'] if r['status']=='received'),Decimal(0))
+            known += fixed_cost
             constraints = trip.constraints if trip else TripConstraints(budget_cny=body.budget_cny,
                 max_walking_minutes_per_leg=body.max_walking_minutes_per_leg,
                 return_deadline=stamp(body.end_date,body.return_time) if requires_return else None)
@@ -529,8 +638,8 @@ class RecommendationEngine:
             c['warnings']=[check['detail'] for check in c['validation']['checks'] if check['status'] in ('FAIL','UNKNOWN')]
         return {'generator':'rules-v1','format_version':2,'distinct_shortfall':max(0,3-len(candidates)),'agentarts_connected':False,'input':json_value(body),
             'places':[json_value(p) for p in places.values()], 'searches':[json_value(r) for r in searches],
-            'arrival_candidates':[json_value(p) for p in (searches[-2].data or [])],
-            'return_candidates':[json_value(p) for p in (searches[-1].data or [])],
+            'arrival_candidates':[json_value(p) for p in (arrival_search.data or [])],
+            'return_candidates':[json_value(p) for p in (return_search.data or [])],
             'candidates':candidates, 'trip_request':{'title':f'{body.city} · {body.start_date} 至 {body.end_date}',
                 'city':body.city,'party_size':body.party_size,'start_date':body.start_date.isoformat(),'end_date':body.end_date.isoformat(),
                 'preferences':{'stay_together':body.stay_together},'budget_cny':str(body.budget_cny),
