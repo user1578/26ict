@@ -73,6 +73,54 @@ def test_accepts_the_assumed_designated_end_message_after_multi_agent_completion
     assert result == batch
 
 
+@pytest.fixture
+def finished_multi_agent_stream():
+    end_node = {
+        "workflow_id": "fixture-workflow",
+        "workflow_name": "WF_PlanPipeline",
+        "node_id": "fixture-node-end",
+        "node_type": "jiuwen.end",
+    }
+    conversation = {"conversation_id": _TASK_SCOPE["conversation_id"]}
+    return [
+        _TASK_START,
+        _assumed_multi_agent_end(workflow_id="fixture-workflow"),
+        _assumed_multi_agent_end("", workflow_id="fixture-workflow", is_finished=True),
+        {"event": "workflow_end", **conversation,
+         "data": {**end_node, "answer": _RESULT_JSON, "should_interrupt": False}},
+        {"event": "task_terminated", **conversation,
+         "data": {**end_node, "execution_id": _TASK_SCOPE["data"]["executionId"]}},
+        _TASK_END,
+        _END,
+    ]
+
+
+def test_reads_completed_workflow_when_end_node_terminates_controller(finished_multi_agent_stream):
+    result = parse_agentarts_response("text/event-stream", _sse(*finished_multi_agent_stream))
+
+    assert result == _BATCH
+
+
+@pytest.mark.parametrize(
+    "event_index,field,value",
+    [
+        (3, "should_interrupt", True),
+        (3, "answer", "unexpected output"),
+        (4, "execution_id", "other-task"),
+        (4, "workflow_id", "other-workflow"),
+        (4, "node_id", "other-node"),
+        (4, "error_code", "fixture-apikey"),
+    ],
+)
+def test_rejects_termination_without_matching_successful_end(finished_multi_agent_stream, event_index, field, value):
+    finished_multi_agent_stream[event_index]["data"][field] = value
+
+    with pytest.raises(AgentArtsError) as raised:
+        parse_agentarts_response("text/event-stream", _sse(*finished_multi_agent_stream))
+
+    assert "fixture-apikey" not in str(raised.value)
+
+
 @pytest.mark.parametrize(
     "metadata",
     [

@@ -8,7 +8,7 @@ from .agentarts_client import MAX_RESPONSE_BYTES, AgentArtsError
 
 
 _START_TO_FINAL = {"workflow_started": "workflow_finished", "task_start": "task_end"}
-_FAILURE_EVENTS = {"error", "exception", "node_wait", "workflow_blocked", "task_terminated"}
+_FAILURE_EVENTS = {"error", "exception", "node_wait", "workflow_blocked"}
 _ERROR_FIELDS = ("error", "error_code", "error_msg", "error_message")
 _WORKFLOW_SCHEMAS = {"WF_PlanPipeline": "travelguard.plan.v1", "WF_Replan": "travelguard.replan.v1"}
 
@@ -97,11 +97,16 @@ def _completed_output(text: str) -> tuple[str, str | None]:
     start = None
     final = None
     end_message = None
+    previous = None
     ended = False
     for event in _stream_events(text):
         kind = event["event"]
-        if kind in _FAILURE_EVENTS or _has_error(event):
+        if (kind in _FAILURE_EVENTS or _has_error(event) or (
+            kind == "task_terminated" and not _ended_by_workflow(start, end_message, previous, event)
+        )):
             raise AgentArtsExecutionError("AgentArts 应用执行失败、已终止或等待输入")
+        if previous is not None and previous["event"] == "task_terminated" and kind != "task_end":
+            raise AgentArtsError("AgentArts 响应执行事件顺序无效")
         if final is not None:
             if ended or kind != "end":
                 raise AgentArtsError("AgentArts 响应结束事件顺序无效")
@@ -120,6 +125,7 @@ def _completed_output(text: str) -> tuple[str, str | None]:
                 if end_message is not None:
                     raise AgentArtsError("AgentArts 多智能体响应包含多个候选输出")
                 end_message = output
+        previous = event
 
     if start is None or final is None or not ended:
         raise AgentArtsError("AgentArts 响应缺少完整的执行结果")
@@ -128,12 +134,36 @@ def _completed_output(text: str) -> tuple[str, str | None]:
     _validate_task_end(start, final)
     if end_message is None:
         raise AgentArtsError("AgentArts 多智能体响应缺少可验证的最终候选输出")
-    return end_message
+    return end_message["text"], end_message["workflow_name"]
 
 
-def _multi_agent_end_message(event: dict) -> tuple[str, str] | None:
-    # TravelGuard's routes bind an End reply to deterministic JSON. The API documents
-    # the End message metadata. Non-null text on that message awaits a published sample.
+def _ended_by_workflow(start: dict | None, output: dict | None, previous: dict | None, event: dict) -> bool:
+    # A route configured to terminate emits this event after its End node returns the answer.
+    if start is None or start["event"] != "task_start" or output is None:
+        return False
+    if previous is None or previous["event"] != "workflow_end":
+        return False
+    task, completed, terminated = start.get("data"), previous.get("data"), event.get("data")
+    if not all(isinstance(data, dict) for data in (task, completed, terminated)):
+        return False
+    conversation = start.get("conversation_id")
+    workflow_id = output.get("workflow_id")
+    return (
+        isinstance(conversation, str) and bool(conversation.strip())
+        and conversation == previous.get("conversation_id") == event.get("conversation_id")
+        and isinstance(workflow_id, str) and bool(workflow_id.strip())
+        and task.get("executionId") == terminated.get("execution_id")
+        and completed.get("node_type") == terminated.get("node_type") == "jiuwen.end"
+        and completed.get("should_interrupt") is False
+        and completed.get("answer") == output["text"]
+        and not _has_error(completed) and not _has_error(terminated)
+        and all(completed.get(key) == terminated.get(key) == output[key]
+                for key in ("workflow_id", "workflow_name", "node_id"))
+    )
+
+
+def _multi_agent_end_message(event: dict) -> dict | None:
+    # TravelGuard binds a designated End reply to a structured result.
     data = event.get("data")
     if not isinstance(data, dict) or data.get("node_type") != "End":
         return None
@@ -152,7 +182,7 @@ def _multi_agent_end_message(event: dict) -> tuple[str, str] | None:
         or _has_error(data)
     ):
         raise AgentArtsError("AgentArts 多智能体的结束节点输出无效")
-    return text, workflow
+    return data
 
 
 def _validate_task_end(start: dict, final: dict) -> None:
