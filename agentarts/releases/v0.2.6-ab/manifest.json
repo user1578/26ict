@@ -1,0 +1,132 @@
+{
+  "version_candidate": "v0.2.6-ab",
+  "state": "offline",
+  "source_commit": "11c7197a8acbf32fd847fa364cccd4a6d41f0600",
+  "rollback_snapshot": {
+    "controller_version": "v0.2.5-ab",
+    "controller_version_id": "1796739489829",
+    "digest_format": "sha256 of UTF-8 text with LF line endings",
+    "native_files": {
+      "agentarts/exports/TravelGuard_Main.jsonl": "a017cc2dd880302a15fc9612cea5b57c49ef0259165e0d0c0288b8128f7cdc49",
+      "agentarts/exports/TravelGuard_workflows.jsonl": "48993cce0e7a49cb6fbca17dcd2d7be0e4be7c83595d22bf3008ca775372c3c7"
+    }
+  },
+  "controller": {
+    "name": "TravelGuard_Main",
+    "version_candidate": "v0.2.6-ab",
+    "routes": {
+      "plan": "WF_PlanPipeline",
+      "replan": "WF_Replan"
+    },
+    "action": "Terminal",
+    "prompt_append": "顶层 intent 决定唯一的子工作流。将当前完整 JSON 原样传入 query，保留 scope、schema_version、grounded_stops、版本和有效异常字段。子工作流自行区分单城与多城。直接终止并返回该子工作流 End 给出的原始 JSON，保留全部字段、顺序和数据模式。"
+  },
+  "workflows": [
+    {
+      "workflow": "WF_PlanPipeline",
+      "version_candidate": "v0.2.6-ab",
+      "legacy_version": "v0.2.3-ab",
+      "legacy_version_id": "1796723867991",
+      "entry": {
+        "node_id": "node_start",
+        "parameter": "query"
+      },
+      "gate": {
+        "node": "检查行程契约",
+        "code": "agentarts/journey_workflow.py",
+        "query_input": "query",
+        "expected_intent": "plan",
+        "outputs": {
+          "route": "string",
+          "result_json": "string"
+        }
+      },
+      "condition": {
+        "input": "检查行程契约.route",
+        "operator": "equals",
+        "value": "single",
+        "then_node_id": "node_1795859896981",
+        "else_node": "汇聚行程结果"
+      },
+      "merge": {
+        "node": "汇聚行程结果",
+        "strategy": "first_non_empty",
+        "output": "Group1",
+        "type": "string",
+        "variables_in_priority_order": [
+          {
+            "node_id": "node_1795860090539",
+            "parameter": "result_json"
+          },
+          {
+            "node": "检查行程契约",
+            "parameter": "result_json"
+          }
+        ]
+      },
+      "end": {
+        "node_id": "node_end",
+        "input": "result",
+        "reference": "汇聚行程结果.Group1",
+        "response_template": "{{result}}",
+        "output": "response_content"
+      }
+    },
+    {
+      "workflow": "WF_Replan",
+      "version_candidate": "v0.2.6-ab",
+      "legacy_version": "v0.2.5-ab",
+      "legacy_version_id": "1796739060127",
+      "entry": {
+        "node_id": "node_start",
+        "parameter": "query"
+      },
+      "gate": {
+        "node": "检查行程契约",
+        "code": "agentarts/journey_workflow.py",
+        "query_input": "query",
+        "expected_intent": "replan",
+        "outputs": {
+          "route": "string",
+          "result_json": "string"
+        }
+      },
+      "condition": {
+        "input": "检查行程契约.route",
+        "operator": "equals",
+        "value": "single",
+        "then_node_id": "node_llm",
+        "else_node": "汇聚行程结果"
+      },
+      "merge": {
+        "node": "汇聚行程结果",
+        "strategy": "first_non_empty",
+        "output": "Group1",
+        "type": "string",
+        "variables_in_priority_order": [
+          {
+            "node_id": "node_1796619538627",
+            "parameter": "result_json"
+          },
+          {
+            "node": "检查行程契约",
+            "parameter": "result_json"
+          }
+        ]
+      },
+      "end": {
+        "node_id": "node_end",
+        "input": "result",
+        "reference": "汇聚行程结果.Group1",
+        "response_template": "{{result}}",
+        "output": "response_content"
+      }
+    }
+  ],
+  "probe_export": "TravelGuard_Journey_Probes.jsonl",
+  "gate_source_sha256": "fcb2093650ab34fba90933b3a0b41ff95772fa671133e53ce54c0f9751b95f4b",
+  "simulation_inputs": {
+    "plan": "inputs/journey-plan.json",
+    "replan": "inputs/journey-replan.json"
+  }
+}

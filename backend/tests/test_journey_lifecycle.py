@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import json
 from itertools import product
+from pathlib import Path
 
 import httpx
 import pytest
@@ -259,6 +260,38 @@ def test_journey_agentarts_contract_plan_and_replan(client, monkeypatch):
     assert adjusted['agentarts_status'] == 'validated' and len(requests) == 2
     assert requests[-1]['affected_stop_ids'] == ['nanjing'] and requests[-1]['event_revision'] == 1
     assert requests[-1]['active_events'][0]['evidence_ref'] == 'verified-event-1'
+
+
+def test_versioned_workflow_nodes_round_trip_with_actual_backend_queries(client, monkeypatch):
+    release = Path(__file__).resolve().parents[2] / 'agentarts' / 'releases' / 'v0.2.6-ab'
+    probes = [json.loads(line) for line in (release / 'TravelGuard_Journey_Probes.jsonl').read_text(encoding='utf-8').splitlines()]
+
+    def run_exported_code(batch, query):
+        intent = query['intent']
+        name = f'WF_Journey{intent.title()}_v026ab_Probe'
+        probe = next(row for row in probes if row['resource_name'] == name)
+        gate = next(node for node in probe['dsl']['nodes'] if node['type'] == 'Code')
+        namespace = {}
+        exec(compile(gate['configs']['code'], name, 'exec'), namespace)
+        output = namespace['main']({'query': json.dumps(query), 'expected_intent': intent})
+        assert output['route'] == 'journey'
+        batch.clear()
+        batch.update(json.loads(output['result_json']))
+
+    requests = install_agentarts(monkeypatch, run_exported_code)
+    body = short_journey()
+    planned = setup_journey(client, body, journey_engine(datetime.fromisoformat(body['start_date']).date(), real=True))
+    assert planned['agentarts_status'] == 'validated'
+    trip = save_v1(client, planned)
+    original = trip['current_plan']['plan']
+    close_place(client, original['activities'][-1], trip)
+    adjusted = ok(client.post('/api/trips/test-journey/journey/recommendations'))
+    assert adjusted['agentarts_status'] == 'validated' and adjusted['affected_stop_ids'] == ['nanjing']
+    proposed = next(c['plan'] for c in adjusted['candidates'] if c.get('agentarts_option_id'))
+    assert proposed['journey']['sections'][0] == original['journey']['sections'][0]
+    assert proposed['journey']['transfers'] == original['journey']['transfers']
+    assert [query['intent'] for query in requests] == ['plan', 'replan']
+    assert all(query['data_mode'] == 'real' for query in requests)  # Provider evidence is mocked by this test.
 
 
 @pytest.mark.parametrize('invalid', ['fabricated', 'money', 'legacy', 'order'])
