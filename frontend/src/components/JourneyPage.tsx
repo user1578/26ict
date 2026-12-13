@@ -3,7 +3,7 @@ import { destinationProfile } from '../lib/destinations.ts'
 import { checkLabel, travelerMessage } from '../lib/labels.ts'
 import type { Page } from '../lib/url.ts'
 import type { ApiMode } from '../services/client.ts'
-import { intercityModes, type FormStop, type JourneyBundle, type JourneyStop } from '../services/journey.ts'
+import { intercityModes, type FormStop, type JourneyBundle, type JourneyLeg, type JourneyStop } from '../services/journey.ts'
 import { formatCny } from '../services/money.ts'
 import type { Place } from '../services/recommendations.ts'
 import { formatDateTime, minutesBetween } from '../services/time.ts'
@@ -16,9 +16,21 @@ import { TravelPhoto } from './TravelPhoto.tsx'
 import { Reveal } from './Reveal.tsx'
 import { CheckList, Icon } from './ui.tsx'
 
-export function JourneyPage({ mode, bundle, stops, messages, progress, busy, onNavigate, onChooseStay }: {
+export function JourneyTransfers({ transfers }: { transfers: JourneyLeg[] }) {
+  return <ol className="intercity-list" data-testid="intercity-list">{transfers.map(leg => <li key={`${leg.from_id}:${leg.to_id}`}>
+    <div><h3>{leg.from_name} <Icon name="arrow" /> {leg.to_name}</h3><span>{leg.on_date}{leg.mode && ` · ${intercityModes[leg.mode]}`}</span></div>
+    <p>{leg.departure_at ? `出发 ${formatDateTime(leg.departure_at)}` : '出发时间待确认'} · {leg.arrival_at ? `${leg.timing === 'map_estimate' ? '驾车预计抵达' : '抵达'} ${formatDateTime(leg.arrival_at)}` : '抵达时间待确认'}</p>
+    <p>{leg.departure_place} → {leg.arrival_place}</p>
+    <p>{leg.departure_at && leg.arrival_at ? `约 ${minutesBetween(leg.departure_at, leg.arrival_at)} 分钟 · ` : ''}{leg.timing === 'map_estimate' ? '按选定地图点位测算驾车时间，车站接驳请另外核对。' : leg.timing === 'provided' ? '按你填写的时间安排。' : '请核对可用车次或驾驶安排。'}</p>
+    <p>{leg.cost_cny === null ? '跨城费用待确认' : `${leg.paid_evidence_ref ? '已记录付款' : '你填写的整团费用'} ${formatCny(leg.cost_cny)}`}</p>
+    {leg.evidence && <details className="travel-details"><summary>查看路线依据</summary><pre>{JSON.stringify(leg.evidence, null, 2)}</pre></details>}
+  </li>)}</ol>
+}
+
+export function JourneyPage({ mode, bundle, stops, messages, progress, busy, onNavigate, onSave, onChooseStay }: {
   mode: ApiMode; bundle: JourneyBundle; messages: ReactNode; progress: string | null; busy: boolean
-  stops: FormStop[]; onNavigate: (page: Page) => void; onChooseStay: (id: string, place: Place) => void
+  stops: FormStop[]; onNavigate: (page: Page) => void; onSave: (proposalId: string) => void
+  onChooseStay: (id: string, place: Place) => void
 }) {
   const [chosen, setChosen] = useState<string>()
   const [selectedStop, setSelectedStop] = useState(0)
@@ -76,8 +88,9 @@ export function JourneyPage({ mode, bundle, stops, messages, progress, busy, onN
         {stop && <a href="#journey-stops" className="text-button">查看{stop.name}的攻略</a>}
       </section>
       <section id="journey-routes" className="guide-section">
-        <div className="guide-section-heading"><div><h2>比较这几种走法</h2><p>各站按停留天数分享可用预算，跨城费用和其他费用在全程只计一次。</p></div>
-          <span className="guide-source">{demo ? '路线使用演示数据' : '路程参考高德地图，天气请看各站预报'}</span></div>
+        <div className="guide-section-heading"><div><h2>比较这几种走法</h2><p>各站的支出与跨城交通、其他费用合并核验全程预算。</p></div>
+          <span className="guide-source" data-testid="journey-source">{demo ? '路线使用演示数据' : candidate?.agentarts_option_id
+            ? 'AgentArts 推荐 · 后端已复核' : '规则推荐 · 路程参考高德地图'}</span></div>
         <div className="route-choices" role="group" aria-label="比较多城路线">
           {bundle.candidates.map((option, index) => <button type="button" className="route-choice" key={option.profile} data-testid="journey-option"
             aria-pressed={option.profile === candidate?.profile} onClick={() => setChosen(option.profile)}>
@@ -94,18 +107,18 @@ export function JourneyPage({ mode, bundle, stops, messages, progress, busy, onN
         </div>}
         {candidate?.budget_exceeded && <p className="travel-callout issue-callout" role="alert">已知费用小计就超过了全程预算，请调整路线或预算。</p>}
         {candidate && !candidate.budget_exceeded && candidate.status === 'conflict' && <p className="travel-callout issue-callout" role="alert">部分城市的路线存在冲突。请查看各站提醒后再决定。</p>}
-        <p className="activity-note">多城路线用于比较和出发前核对。正式行程的保存与调整目前适用于单城市行程。</p>
+        {candidate && <>
+          <div className="save-guide">
+            <button type="button" className="tour-button" data-testid="save-journey" disabled={busy || !candidate.proposal_id}
+              onClick={() => { if (candidate.proposal_id) onSave(candidate.proposal_id) }}>保存全程行程 <Icon name="arrow" size={17} /></button>
+            {!candidate.proposal_id && <span>全程时间、费用与各站安排通过核验后可保存。</span>}
+          </div>
+          <details className="travel-details"><summary>查看全程核验</summary><CheckList checks={candidate.validation.checks} /></details>
+        </>}
       </section>
       <section id="intercity" className="guide-section">
         <div className="guide-section-heading"><div><h2>跨城怎么走</h2><p>没有抵达时间的跨城日先留给交通。车票与出发时间确认后，可回地图补填。</p></div></div>
-        <ol className="intercity-list" data-testid="intercity-list">{transfers.map(leg => <li key={`${leg.from_id}:${leg.to_id}`}>
-          <div><h3>{leg.from_name} <Icon name="arrow" /> {leg.to_name}</h3><span>{leg.on_date}{leg.mode && ` · ${intercityModes[leg.mode]}`}</span></div>
-          <p>{leg.departure_at ? `出发 ${formatDateTime(leg.departure_at)}` : '出发时间待确认'} · {leg.arrival_at ? `${leg.timing === 'map_estimate' ? '驾车预计抵达' : '抵达'} ${formatDateTime(leg.arrival_at)}` : '抵达时间待确认'}</p>
-          <p>{leg.departure_place} → {leg.arrival_place}</p>
-          <p>{leg.departure_at && leg.arrival_at ? `约 ${minutesBetween(leg.departure_at, leg.arrival_at)} 分钟 · ` : ''}{leg.timing === 'map_estimate' ? '按选定地图点位测算驾车时间，车站接驳请另外核对。' : leg.timing === 'provided' ? '按你填写的时间安排。' : '请核对可用车次或驾驶安排。'}</p>
-          <p>{leg.cost_cny === null ? '跨城费用待确认' : `你填写的整团费用 ${formatCny(leg.cost_cny)}`}</p>
-          {leg.evidence && <details className="travel-details"><summary>查看路线依据</summary><pre>{JSON.stringify(leg.evidence, null, 2)}</pre></details>}
-        </li>)}</ol>
+        <JourneyTransfers transfers={transfers} />
       </section>
       <section id="journey-stops" className="guide-section">
         <div className="guide-section-heading"><div><h2>一站一站，慢慢逛</h2></div></div>
@@ -113,7 +126,7 @@ export function JourneyPage({ mode, bundle, stops, messages, progress, busy, onN
           type="button" aria-pressed={index === selectedStop} onClick={() => chooseStop(index)} data-testid="journey-city">{place.name}</button>)}</div>
         {stop && segment && <>
           <Reveal className="journey-city-intro" key={stop.stop_id}>
-            <div><h2>{stop.name}</h2><p>{profile.intro}</p><p>{segment.start_date} 至 {segment.end_date} · 分配预算 {formatCny(segment.budget_cny)}</p></div>
+            <div><h2>{stop.name}</h2><p>{profile.intro}</p><p>{segment.start_date} 至 {segment.end_date} · 预算参考 {formatCny(segment.budget_cny)}</p></div>
             <TravelPhoto photo={profile.banner} className="journey-city-photo" sizes="(max-width: 700px) 90vw, 40vw" />
           </Reveal>
           {segment.visit_start > segment.start_date && <p className="transfer-day">抵达前的日期已留给跨城交通。</p>}
@@ -125,7 +138,8 @@ export function JourneyPage({ mode, bundle, stops, messages, progress, busy, onN
           {local && localChoice ? <>
             {hardChecks.length > 0 && <div className="travel-callout issue-callout"><strong>这份本地路线有冲突</strong>
               <ul>{hardChecks.map(check => <li key={check.name}>{checkLabel(check.name)} · {travelerMessage(check.detail, '请核对相应的行程条件。')}</li>)}</ul></div>}
-            <ItineraryPanel key={`${stop.stop_id}:${localChoice.profile}`} candidate={localChoice} input={local.input} compact requiresReturn={segment.requires_return} destinationAddress={stopAddress} />
+            <ItineraryPanel key={`${stop.stop_id}:${localChoice.profile}`} candidate={localChoice} input={local.input} compact
+              requiresReturn={segment.requires_return} destinationAddress={stopAddress} stationDeadline={transfers[selectedStop + 1]?.departure_at} />
             <StayFoodPanel key={`${stop.stop_id}:${localChoice.profile}:${localChoice.lodging?.poi_id ?? ''}`} bundle={local} candidate={localChoice} busy={busy}
               searchable={localChoice.days.some(day => day.kind !== 'lodging' && !!day.place?.location)} onChooseStay={place => onChooseStay(stop.stop_id, place)} destinationAddress={stopAddress} />
             <section className="guide-section travel-advice"><h2>出发前再核对</h2>

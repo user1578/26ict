@@ -11,6 +11,8 @@ from app.external_api import provider_http
 from app.provider_http import ProviderFailure, ProviderHTTP, unknown
 from app.recommendation_api import recommendation_engine
 from test_recommendations import TZ, WeatherFixture, engine
+from test_journey_lifecycle import JourneyMapFixture
+from fastapi import Request
 import httpx
 import uvicorn
 
@@ -22,9 +24,20 @@ class BrowserWeatherFixture(WeatherFixture):
         return super().get_weather_risk(request)
 
 
-def browser_engine():
+def browser_engine(request: Request):
     fixture = engine()
     fixture.weather = BrowserWeatherFixture()
+    if '/journey' in request.url.path:
+        fixture.amap = JourneyMapFixture()
+        forecast_for = fixture.weather.get_weather_risk
+
+        def clear_weather(body):
+            result = forecast_for(body)
+            return result.model_copy(update={'data': result.data.model_copy(update={
+                'conditions': ['晴'], 'risk_check': 'PASS', 'risk_factors': [],
+            })}) if result.data else result
+
+        fixture.weather.get_weather_risk = clear_weather
     return fixture
 
 

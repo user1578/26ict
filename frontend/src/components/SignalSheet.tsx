@@ -18,7 +18,10 @@ export function SignalSheet({ trip, busy, onClose, onReportDelay, onReportClosur
   }, [])
 
   const activities = trip.current_plan.plan.activities
-  const adjustable = real ? activities.filter(activity => !trip.locked_activity_ids.includes(activity.id)) : activities
+  const [openedAt] = useState(() => Date.now())
+  const journey = trip.current_plan.plan.journey
+  const adjustable = real ? activities.filter(activity => !trip.locked_activity_ids.includes(activity.id)
+    && (!journey || (Date.parse(activity.end_at) > openedAt && activity.booking_status !== 'confirmed'))) : activities
   const defaultDelay = adjustable.find(activity => activity.poi_id === POI.eastLakeGreenway) ?? adjustable[1] ?? adjustable[0]
   const defaultClosure = real ? adjustable.at(-1) : adjustable.find(activity => activity.poi_id === POI.yellowCraneTower)
   const [delayId, setDelayId] = useState(defaultDelay?.id ?? '')

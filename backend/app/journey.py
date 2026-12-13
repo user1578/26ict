@@ -1,4 +1,4 @@
-"""Read-only multi-city planning. Transfer facts and city proposals are kept distinct."""
+"""Multi-city rule candidates with explicit transfer and city boundaries."""
 
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -8,7 +8,7 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from .external_schemas import Coordinates, Mode, RouteRequest
 from .recommendations import MAX_TRIP_DAYS, PROFILES, TZ, RecommendationInput, Text, json_value
-from .travel_schemas import Contract, Identifier
+from .travel_schemas import Contract, EvidenceRef, Identifier
 
 
 class JourneyPlace(Contract):
@@ -39,6 +39,13 @@ class JourneyTransfer(Contract):
     departure_at: AwareDatetime | None = None
     arrival_at: AwareDatetime | None = None
     cost_cny: Decimal | None = Field(default=None, ge=0, decimal_places=2)
+    paid_evidence_ref: EvidenceRef | None = None
+
+    @model_validator(mode='after')
+    def payment_amount(self):
+        if self.paid_evidence_ref and self.cost_cny is None:
+            raise ValueError('记录已付款的跨城交通时须提供整团金额')
+        return self
 
 
 class JourneyInput(Contract):
@@ -147,7 +154,8 @@ def plan_transfers(body, engine):
                        'departure_place': getattr(edge['from'], 'departure_place', edge['from'].name),
                        'arrival_place': getattr(edge['to'], 'arrival_place', edge['to'].name),
                        'arrival_at': arrive, 'cost_cny': format(cost, '.2f') if cost is not None else None,
-                       'timing': status, 'evidence': evidence})
+                       'timing': status, 'evidence': evidence,
+                       'paid_evidence_ref': facts.paid_evidence_ref if facts else None})
     return result
 
 
@@ -167,7 +175,7 @@ def time_for(clock):
     return clock.strftime('%H:%M')
 
 
-def city_segment(body, engine, stop, dates, arrival, departure, budget):
+def city_segment(body, engine, stop, dates, arrival, departure, budget, budget_limit):
     start, end = dates
     start_at = arrival['arrival_at']
     end_at = departure['departure_at'] if departure else None
@@ -191,17 +199,21 @@ def city_segment(body, engine, stop, dates, arrival, departure, budget):
         visit_end -= timedelta(days=1)
         until_time = time(17)
     bundle = None
-    requires_return = end_at is not None and end_at.date() == visit_end
+    requires_return = end_at is not None
     if visit_start < visit_end or (visit_start == visit_end and from_time < until_time):
         local_days = (visit_end - visit_start).days + 1
         query = RecommendationInput(origin_city=arrival['from_name'], city=stop.city, arrival_station=stop.arrival_place,
             return_station=stop.departure_place, start_date=visit_start, end_date=visit_end,
             arrival_time=time_for(from_time), return_time=time_for(until_time), keywords=body.keywords,
-            party_size=body.party_size, budget_cny=budget, other_costs_cny=Decimal(0),
+            party_size=body.party_size, budget_cny=budget_limit, other_costs_cny=Decimal(0),
             allowed_modes=body.allowed_modes, max_walking_minutes_per_leg=body.max_walking_minutes_per_leg,
             stay_together=body.stay_together, lodging_poi_id=stop.lodging_poi_id, lodging_name=stop.lodging_name)
-        bundle = engine.recommend(query, route_limit=min(96, 18 + local_days * 6), local_segment=True,
-                                  requires_return=requires_return)
+        # The three profiles use up to five slots/day, trying three venues per slot
+        # before checking each chosen route and the departure-station connection.
+        route_limit = ((20 * local_days + len(PROFILES)) * len(body.allowed_modes)
+                       if local_days <= 4 else min(96, 18 + local_days * 6))
+        bundle = engine.recommend(query, route_limit=route_limit, local_segment=True,
+                                  requires_return=requires_return, station_deadline=end_at)
     transfer_days = []
     for offset in range((end - start).days + 1):
         day = start + timedelta(days=offset)
@@ -216,10 +228,11 @@ def city_segment(body, engine, stop, dates, arrival, departure, budget):
 def recommend_journey(body, engine):
     transfers = plan_transfers(body, engine)
     transfer_cost = sum((Decimal(leg['cost_cny']) for leg in transfers if leg['cost_cny'] is not None), Decimal(0))
+    budget_limit = max(Decimal(0), body.budget_cny - transfer_cost - (body.other_costs_cny or Decimal(0)))
     segments = []
     for index, (stop, dates, budget) in enumerate(zip(body.stops, stop_dates(body), allocate_budget(body, transfer_cost))):
         outbound = transfers[index + 1] if index + 1 < len(transfers) else None
-        segments.append(city_segment(body, engine, stop, dates, transfers[index], outbound, budget))
+        segments.append(city_segment(body, engine, stop, dates, transfers[index], outbound, budget, budget_limit))
     totals = []
     seen = set()
     for profile, label, description in [('overview', '均衡串联', '先比较各站的本地路线和跨城衔接'), *PROFILES]:

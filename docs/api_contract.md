@@ -456,7 +456,7 @@ P6 与 `origin/cmx/frontend@1eaae97` 的只读核对结果如下（前端尚未�
 
 ### 单目的地推荐的 AgentArts 接入
 
-- `POST /api/recommendations` 和 `POST /api/trips/{trip_id}/recommendations` 在启用服务端开关且资料齐备时，分别发起一次 `plan` 或 `replan`。`POST /api/journeys/recommendations` 继续生成跨城规则推荐。正常推荐沿用原有 `X-Tool-Key` 鉴权。重规划请求中的人数应与已记录人数一致。
+- `POST /api/recommendations` 和 `POST /api/trips/{trip_id}/recommendations` 在启用服务端开关且资料齐备时，分别发起一次 `plan` 或 `replan`。多城市使用下节的独立契约和开关。正常推荐沿用原有 `X-Tool-Key` 鉴权。重规划请求中的人数应与已记录人数一致。
 - A 应回传 `travelguard.plan.v1` 或 `travelguard.replan.v1`、对应工作流名、`request_id` 和独立的 `options[].plan`。重规划结果还须匹配 `trip_id`、`base_version`、`event_revision`、`history_revision`、当前有效异常和锁定活动集合。B 按 POI、活动时段及已有活动稳定 ID 匹配 A 的日程，并重算来自自身资料的费用、检查硬约束及跨版本历史。首段到达交通由 B 按候选实际金额入账，A 的预算筛选采用所供候选中该费用的保守上限。A 结果没有业务写权限。
 - 接受 A 排序结果时，B 返回 `agentarts_connected: true`、`agentarts_status: validated` 及候选 `agentarts_option_id`。其余场景返回规则结果，启用时同时提供失败或待核验状态。准备阶段的证据检查会跳过模拟、来源不足或未核实的异常。涉及已有付款但重叠费用仍待对账的结果保持 UNKNOWN。
 - AgentArts 正式响应明确报告执行错误、终止或等待输入时，B 保留规则结果并返回 `agentarts_status: execution_failed` 及本次 `agentarts_trace_id`。上游错误正文留在云端诊断中。
@@ -485,3 +485,28 @@ P6 与 `origin/cmx/frontend@1eaae97` 的只读核对结果如下（前端尚未�
 普通页面保留必要来源及和风署名，完整坐标、路段结果、评分和核验置于“查看详细依据”。旧攻略缓存只复用输入并提示手动重新查询，正式版本从 B 恢复，不能用缺失金额补零。
 
 小红书、美团、智行仅提供经核实的 HTTPS 官网主页及可复制搜索词，不拼接未经核实的搜索 URL。没有业务合作授权，不调用内部接口，不声称实时价格/优惠/余票/房态接入。美团主页可能引导至 App，小红书可能要求登录。
+
+### 多城市正式行程
+
+`POST /api/journeys/recommendations` 保留原来的站点顺序、逐站攻略、跨城交通与路线对比结果。每份全程候选另外返回 `validation`，可保存的候选还返回 `proposal_id` 和完整 `plan`。首轮目标为两个目的地、2～4 天；输入仍允许 2～6 站、最多 30 天。缺少活动日、接驳、开放预约、天气或费用证据时，保留受影响的推荐和 `UNKNOWN`，须补齐后才能保存。`budget_cny`、`other_costs_cny` 和每段跨城 `cost_cny` 都是整团金额，只有城内按人报价乘同行人数。
+
+跨城方式、出发与抵达时间、整团金额沿用用户提供的事实。高德驾车用时可作为 `map_estimate` 展示，保存时需要补齐确认的起止时间。车次、车票和实际票价仍需从用户或运营方取得。可通过 `transfers[].paid_evidence_ref` 和已知 `cost_cny` 记录已有的跨城付款，证据引用保持在 B。全程账本按跨城段、城市、整团其他费用分别入账。B 核对首段接驳、城市之间的出站/到站时间、每日活动窗口及起终点顺序。离开某城日期晚于该城最后一项活动时，仍核对最后一项活动到出发站的路线。
+
+| 步骤 | HTTP 契约 |
+| --- | --- |
+| 保存 V1 | `POST /api/trips` 提交 `request_id/trip_id/proposal_id`。候选来自 B 存储的已核验快照，有效期 30 分钟。正式 `TravelPlan.journey` 保存跨城事实、站点输入、每站活动关联和接驳证据。旧单城提交体、历史版本和幂等回执继续适用。 |
+| 上报变动 | 沿用读取最新 `event_revision` 后 `PUT /api/trips/{trip_id}/events/{event_id}`。支持同城地点关闭，以及约束某项城内活动最早开始时间的延误。已定跨城班次与费用作为局部调整的边界。 |
+| 获取局部候选 | `POST /api/trips/{trip_id}/journey/recommendations`，请求体为空。B 从当前正式版本恢复多城输入，返回 `affected_stop_ids` 与候选。每份可选候选绑定 `trip_id/base_version/event_revision/history_revision`。不依赖浏览器缓存。 |
+| 保存草案 | `POST /api/trips/{trip_id}/drafts` 提交 `request_id/draft_id/proposal_id/base_version/event_revision/history_revision`。B 绑定当时全部有效异常，并保留未受影响城市、已完成或锁定的活动、既有预约、已付流水及其证据。 |
+| 用户确认 V2 | 复用 `/api/trips/{trip_id}/drafts/{draft_id}/confirm`。事务内重新核验当前修订、计划、异常、时间和账本，要求 `user_confirmed:true` 且 `PASS`。通过后生成独立正式版本并使其余旧草案失效。 |
+
+多城输入中的跨城支付只记录已有事实。未核实的用户上报会阻止形成可确认候选。跨城改签、行程换城、自动核实用户上报和新支付仍需独立的产品与数据支持。
+
+#### 多城 AgentArts 契约与联调条件
+
+B 复用 `plan/replan` 路由、发布调用载体和 SSE 解析。多城请求携带 `scope: journey`、`schema_version: travelguard.journey.request.v1`、目的地及跨城顺序、整团预算与 `grounded_stops[]`。每站包含 `stop_id` 和已用真实证据核对过的 `options[]`，每个选项有 `option_id`、整团城内费用小计和对应的活动时段。A 为各站选取已知选项，组成全程方案并排序。重规划还携带正式版本、修订号、受影响城市、保护活动及已核实异常引用，未受影响的城市只提供 `keep` 选项。交通、票价、开放、预约、时间及支付证据由 B 持有和复核。
+
+- `WF_PlanPipeline` 返回 `travelguard.journey.plan.v1`，`WF_Replan` 返回 `travelguard.journey.replan.v1`。沿用完成态 SSE、`request_id`、`data_mode: real` 和 `ready_for_backend_verification`。响应回显 `scope: journey`，并提供 `requires_backend_verification:true`、`requires_user_confirmation:true`、`auto_submit:false`。
+- `options` 为 1～3 个选项，每项只含 `option_id/stop_choices/screening_status/requires_external_actions`。`stop_choices` 按原顺序为每个目的地返回一项 `{stop_id,option_id}`，各 ID 必须引用本次请求中的候选。`screening_status` 为 `PASS`，`requires_external_actions` 为空数组，`recommended_option_id` 指向其中一项。B 组合被选日程并重新核验整体衔接和预算。重规划另回显 `trip_id/base_version/event_revision/history_revision/event_ids/locked_activity_ids` 和 `official_version_unchanged:true`。
+- 需要在获准的隔离 A 工作流中透传 `scope/schema_version`，新增上述分支，并保留原单城输出。以运行时实际绑定的工作流版本和终态 SSE 为验收证据。B 同时配置 `TRAVELGUARD_AGENTARTS_ENABLED=true` 和 `TRAVELGUARD_AGENTARTS_JOURNEY_ENABLED=true` 后才走多城 A 分支，后者默认关闭。证据不足、上游失败、版本或候选不匹配时保留规则结果。
+- 真实验收需要可用的隔离运行时入站凭据、模型出站权限、真实高德/和风和对应访问时段的可信开闭馆、预约与票价规则。用可核对的跨城班次、整团费用和已验真的城市异常走一遍 V1→局部草案→明确确认 V2，检查 A 的两次真实轨迹、B 的预算与历史快照、C 的来源提示及状态。当前多城验证使用本地模拟适配器和 SSE，云端工作流与真实调用另行验收。

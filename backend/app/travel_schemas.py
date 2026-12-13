@@ -5,7 +5,7 @@ from decimal import Decimal
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_serializer, model_validator
 
 from .schemas import Activity, BudgetRequest, BudgetResult, Charge, Refund, ValidatePlanResult
 
@@ -40,6 +40,25 @@ class StoredRefund(Refund):
     id: Identifier
 
 
+class JourneySection(Contract):
+    stop_id: Identifier
+    activity_ids: list[Identifier] = Field(min_length=1)
+    visit_start: date
+    visit_end: date
+    local_input: dict
+    station_arrival_at: AwareDatetime | None = None
+    # B's selected evidence, including the inbound leg of the first activity.
+    days: list[dict]
+    legs: list[dict]
+
+
+class JourneySnapshot(Contract):
+    input: dict
+    transfers: list[dict]
+    sections: list[JourneySection] = Field(min_length=2, max_length=6)
+    source: Literal["rules", "agentarts"] = "rules"
+
+
 class TravelPlan(Contract):
     activities: list[StoredActivity] = Field(min_length=1)
     charges: list[StoredCharge] = Field(default_factory=list)
@@ -47,6 +66,14 @@ class TravelPlan(Contract):
     arrival_at_return_station: datetime | None = None
     activity_evidence: dict[Identifier, EvidenceRef] = Field(default_factory=dict)
     financial_evidence: dict[Identifier, EvidenceRef] = Field(default_factory=dict)
+    journey: JourneySnapshot | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_plan(self, handler):
+        data = handler(self)
+        if self.journey is None:
+            data.pop("journey", None)
+        return data
 
     @model_validator(mode="after")
     def validate_snapshot(self):
@@ -118,6 +145,12 @@ class CreateTrip(TripBasics, TripConstraints):
         return self
 
 
+class CreateJourneyTrip(Contract):
+    request_id: Identifier
+    trip_id: Identifier
+    proposal_id: Identifier
+
+
 class EventFacts(Contract):
     kind: Literal["train_delay", "poi_closed"]
     active: bool = True
@@ -168,6 +201,12 @@ class CreateDraft(RevisionTokens):
         if len(self.handled_event_ids) != len(set(self.handled_event_ids)):
             raise ValueError("异常ID不得重复")
         return self
+
+
+class CreateJourneyDraft(RevisionTokens):
+    request_id: Identifier
+    draft_id: Identifier
+    proposal_id: Identifier
 
 
 class ConfirmDraft(RevisionTokens):

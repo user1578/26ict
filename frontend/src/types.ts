@@ -1,6 +1,8 @@
 /** TravelGuard 数据模型 —— 严格按 B 端《API 契约·第五阶段》与 /openapi.json 定义。
  *  金额一律为十进制字符串（如 "300.00"），时间一律为带时区 ISO；展示分别走 money.ts / time.ts。 */
 
+import type { JourneySnapshot } from './services/journey.ts'
+
 export type CheckStatus = 'PASS' | 'FAIL' | 'UNKNOWN' | 'NOT_APPLICABLE'
 
 export type OpeningStatus = 'confirmed_open' | 'confirmed_closed' | 'unknown'
@@ -70,6 +72,7 @@ export interface TravelPlan {
   arrival_at_return_station: string | null
   activity_evidence: Record<string, string>
   financial_evidence: Record<string, string>
+  journey?: JourneySnapshot
 }
 
 export interface TripConstraints {

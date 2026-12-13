@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Request
 
 from .travel_schemas import (
-    ID_PATTERN, ConfirmDraft, CreateDraft, CreateTrip, DraftView, EventView,
+    ID_PATTERN, ConfirmDraft, CreateDraft, CreateJourneyDraft, CreateJourneyTrip, CreateTrip, DraftView, EventView,
     LockActivities, PutEvent, TripView, VersionView,
 )
 from .travel_store import TravelStore
@@ -21,7 +21,7 @@ Store = Annotated[TravelStore, Depends(store)]
 
 
 @router.post("", response_model=TripView, status_code=201)
-def create_trip(body: CreateTrip, state: Store):
+def create_trip(body: CreateTrip | CreateJourneyTrip, state: Store):
     return state.create_trip(body)
 
 
@@ -41,7 +41,7 @@ def put_event(trip_id: PathId, event_id: PathId, body: PutEvent, state: Store):
 
 
 @router.post("/{trip_id}/drafts", response_model=DraftView, status_code=201)
-def create_draft(trip_id: PathId, body: CreateDraft, state: Store):
+def create_draft(trip_id: PathId, body: CreateDraft | CreateJourneyDraft, state: Store):
     return state.create_draft(trip_id, body)
 
 

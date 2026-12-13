@@ -21,6 +21,7 @@ Python 3.11、FastAPI、标准库 SQLite。提供预算与约束工具，以及�
 | 环境变量 | 取值 |
 | --- | --- |
 | `TRAVELGUARD_AGENTARTS_ENABLED` | 默认 `false`。实测发布端点的回包载体后，再设为 `true` 启用两条单目的地路由 |
+| `TRAVELGUARD_AGENTARTS_JOURNEY_ENABLED` | 默认 `false`。隔离运行时通过多城 SSE 契约验收后，可与总开关一起启用。见[多城契约](../docs/api_contract.md#多城-agentarts-契约与联调条件) |
 | `TRAVELGUARD_AGENTARTS_ENDPOINT` | 西南-贵阳一部署后的 HTTPS 服务地址，填写域名和可选端口 |
 | `TRAVELGUARD_AGENTARTS_RUNTIME_NAME` | 部署详情或调用路径中的运行时名称 |
 | `TRAVELGUARD_AGENTARTS_API_KEY` | API Key 入站鉴权的原始密钥，仅由 B 端安全配置提供 |

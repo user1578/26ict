@@ -1,6 +1,7 @@
-import type { LonLat } from './dataset.ts'
+import { registerPlaces, type LonLat } from './dataset.ts'
+import type { TravelPlan, Validation } from '../types.ts'
 import type { Endpoint, MapPlace } from './placeSearch.ts'
-import type { CalendarDay, Evidence, PlanningBundle, TransportMode } from './recommendations.ts'
+import type { CalendarDay, Evidence, PlanningBundle, Recommendation, TransportMode } from './recommendations.ts'
 import { addDays } from './time.ts'
 
 export const MAX_TRAVEL_DAYS = 30
@@ -34,6 +35,7 @@ export interface JourneyStop extends JourneyPlace { stop_id: string; days: numbe
   lodging_poi_id?: string; lodging_name?: string }
 interface TransferInput {
   from_id: string; to_id: string; mode: IntercityMode | null; departure_at: string | null; arrival_at: string | null; cost_cny: string | null
+  paid_evidence_ref?: string | null
 }
 export interface JourneyInput {
   origin: JourneyPlace; stops: JourneyStop[]; start_date: string; end_date: string; round_trip: boolean; transfers: TransferInput[]
@@ -53,10 +55,30 @@ export interface JourneyCandidate {
   profile: string; label: string; reason: string; selected: (string | null)[]
   known_cost_cny: string; known_local_cny: string; known_transfer_cny: string; cost_complete: boolean
   budget_exceeded: boolean; status: 'conflict' | 'review'
+  validation: Validation; proposal_id?: string; agentarts_option_id?: string
 }
 export interface JourneyBundle {
-  generator: 'rules-journey-v1'; agentarts_connected: false
+  generator: 'rules-journey-v1'; agentarts_connected: boolean
+  agentarts_status?: 'validated' | 'insufficient_evidence' | 'not_configured' | 'execution_failed' | 'no_usable_candidate' | 'needs_verification'
   input: JourneyInput; transfers: JourneyLeg[]; segments: JourneySegment[]; candidates: JourneyCandidate[]
+}
+
+export interface JourneyReplan {
+  affected_stop_ids: string[]
+  candidates: Pick<JourneyCandidate, 'validation' | 'proposal_id' | 'agentarts_option_id'>[]
+}
+
+export interface JourneySnapshot {
+  input: JourneyInput
+  transfers: JourneyLeg[]
+  sections: { stop_id: string; activity_ids: string[]; days: Recommendation['days'] }[]
+  source: 'rules' | 'agentarts'
+}
+
+export function registerJourneyPlaces(plans: TravelPlan[]) {
+  for (const plan of plans) {
+    registerPlaces(plan.journey?.sections.flatMap(section => section.days.flatMap(day => day.place ? [day.place] : [])) ?? [])
+  }
 }
 
 export function stopWithPlace(stop: FormStop, value: Endpoint): FormStop {

@@ -219,9 +219,58 @@ async function exerciseJourney(page, base, { live = false, recording } = {}) {
   await stopCapture()
 }
 
+async function exerciseSavedJourney(page, base) {
+  await page.goto(`${base}explore`)
+  await page.getByTestId('add-stop').click()
+  await page.getByTestId('field-stop-2').fill('南京')
+  await page.getByTestId('stay-days').nth(1).fill('1')
+  await page.getByLabel('最后回到出发地').check()
+  const start = upcoming(1), end = upcoming(3)
+  await page.getByLabel('出发日期').fill(start)
+  await page.getByText('更多偏好', { exact: true }).click()
+  await page.getByLabel('其他费用估算（元）').fill('200')
+  const transfers = page.locator('.transfer-fields')
+  await transfers.locator('summary').click()
+  for (const [index, [date, departure, arrival]] of [[start, '07:00', '09:00'], [end, '07:00', '09:00'], [end, '19:00', '21:00']].entries()) {
+    const leg = transfers.locator('.transfer-form-leg').nth(index)
+    await leg.getByLabel('跨城方式').selectOption('rail')
+    await leg.getByLabel('出发（当地时间）').fill(`${date}T${departure}`)
+    await leg.getByLabel('抵达（当地时间）').fill(`${date}T${arrival}`)
+    await leg.getByLabel('全团交通费用（元）').fill('100')
+  }
+  await page.getByTestId('create-trip').click()
+  await page.getByTestId('journey-guide').waitFor()
+  assert.match(await page.getByTestId('journey-source').textContent(), /演示数据/)
+  await page.getByTestId('save-journey').click()
+  await version(page, 1)
+  const trip = new URL(page.url()).searchParams.get('trip')
+  const path = `/api/trips/${trip}`
+  const v1 = await (await page.request.get(path)).json()
+  assert.equal(v1.current_plan.validation.overall, 'PASS')
+  assert.equal(v1.current_plan.plan.journey.transfers.length, 3)
+  await page.reload({ waitUntil: 'networkidle' })
+  await version(page, 1)
+  assert.equal(await page.getByTestId('intercity-list').locator('li').count(), 3)
+
+  await page.getByTestId('open-signal').click()
+  await page.getByTestId('signal-closure').click()
+  await page.getByRole('status').filter({ hasText: '目前没有通过核验的局部调整' }).waitFor()
+  assert.equal(await page.getByTestId('confirm-draft').count(), 0)
+  await verifyFixtureEvent(page)
+  await page.getByTestId('confirm-draft').first().click()
+  await version(page, 2)
+  const v2 = await (await page.request.get(path)).json()
+  assert.deepEqual(v2.current_plan.plan.journey.sections[0], v1.current_plan.plan.journey.sections[0])
+  assert.deepEqual(v2.current_plan.plan.journey.transfers, v1.current_plan.plan.journey.transfers)
+  await page.getByTestId('open-history').click()
+  await page.getByTestId('history-drawer').waitFor()
+  await shot(page, '17-journey-confirmed-history')
+}
+
 try {
   const apiPort=await freePort(), uiPort=await freePort(), key=`e2e-${randomBytes(16).toString('hex')}`
   const env={TRAVELGUARD_TOOL_API_KEY:key,TRAVELGUARD_TOOL_KEY:key,AMAP_API_KEY:'e2e-map-fixture',
+    TRAVELGUARD_AGENTARTS_ENABLED:'false',TRAVELGUARD_AGENTARTS_JOURNEY_ENABLED:'false',
     TRAVELGUARD_DB_PATH:resolve(root,`backend/.pytest_cache/e2e-${process.pid}.local.sqlite3`),
     E2E_BACKEND_PORT:String(apiPort),TRAVELGUARD_API_BASE:`http://127.0.0.1:${apiPort}`}
   const backend=launch(python,[resolve(root,'backend/tests/e2e_server.py')],env)
@@ -399,6 +448,11 @@ try {
   await shot(phone,'16-guide-multi-mobile')
   await mobile.close()
   steps.push('touch map zoom and pan mode, all three pages, mobile multi-city reorder and plan, back-button state and viewport overflow')
+  const savedJourney = await context.newPage()
+  savedJourney.on('pageerror', error => errors.push(`saved journey: ${error}`))
+  await exerciseSavedJourney(savedJourney, base)
+  await savedJourney.close()
+  steps.push('two-stop journey: V1, reload, unverified closure blocked, scoped draft, user confirms V2, version history')
   // Existing offline simulation remains available to automated tests with clear labels.
   const mock=await context.newPage();await mock.route('**/images/banners/cities/wuhan*.webp',route=>route.abort());await mock.goto(`${base}?mode=mock`)
   await mock.getByTestId('start-exploring').click()

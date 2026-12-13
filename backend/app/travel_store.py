@@ -6,13 +6,14 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+from uuid import uuid4
 
 from fastapi import HTTPException
 
 from .logic import calculate_budget
 from .schemas import Status
 from .travel_schemas import (
-    ConfirmDraft, CreateDraft, CreateTrip, DraftView, EventFacts, EventView,
+    ConfirmDraft, CreateDraft, CreateJourneyDraft, CreateJourneyTrip, CreateTrip, DraftView, EventFacts, EventView,
     LockActivities, PutEvent, RevisionTokens, TravelPlan, TripConstraints, TripPreferences, TripView, VersionView,
 )
 from .travel_validation import budget_input, validate_snapshot
@@ -72,6 +73,9 @@ class TravelStore:
                     trip_id TEXT NOT NULL REFERENCES trips(trip_id), request_id TEXT NOT NULL,
                     fingerprint TEXT NOT NULL, response_json TEXT NOT NULL,
                     PRIMARY KEY(trip_id, request_id))""",
+                """CREATE TABLE IF NOT EXISTS journey_proposals (
+                    proposal_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, scope_json TEXT NOT NULL,
+                    plan_json TEXT NOT NULL)""",
             ]
             for statement in statements:
                 db.execute(statement)
@@ -159,6 +163,45 @@ class TravelStore:
             reject("revision_conflict", "正式版本、有效异常或锁定历史已变化，请重新读取旅行状态")
 
     @staticmethod
+    def _journey_scope(snapshot):
+        return [snapshot.trip_id, snapshot.current_version, snapshot.event_revision, snapshot.history_revision] if snapshot else []
+
+    def issue_journey_proposals(self, candidates, snapshot=None):
+        """Cache verified plans so the save endpoint never accepts a client-supplied itinerary."""
+        now = int(datetime.now(timezone.utc).timestamp())
+        scope = encode(self._journey_scope(snapshot))
+        with self.transaction(write=True) as db:
+            if snapshot:
+                trip = self._trip(db, snapshot.trip_id)
+                self._check_tokens(trip, RevisionTokens(base_version=snapshot.current_version,
+                    event_revision=snapshot.event_revision, history_revision=snapshot.history_revision))
+            db.execute("DELETE FROM journey_proposals WHERE expires_at<=?", (now,))
+            for candidate in candidates:
+                if not candidate['plan']:
+                    continue
+                plan = TravelPlan.model_validate(candidate['plan'])
+                if snapshot:
+                    validation = self._evaluate(db, trip, plan)
+                    if validation.overall != Status.PASS:
+                        candidate.update(plan=None, validation=validation.model_dump(mode='json'),
+                                         status='conflict' if validation.overall == Status.FAIL else 'review')
+                        candidate.pop('agentarts_option_id', None)
+                        continue
+                key = uuid4().hex
+                db.execute("INSERT INTO journey_proposals VALUES (?,?,?,?)",
+                           (key, now + 1800, scope, plan.model_dump_json()))
+                candidate['proposal_id'] = key
+
+    @staticmethod
+    def _journey_proposal(db, proposal_id, scope):
+        row = db.execute("SELECT * FROM journey_proposals WHERE proposal_id=?", (proposal_id,)).fetchone()
+        if row is None or row['expires_at'] <= int(datetime.now(timezone.utc).timestamp()):
+            reject('journey_proposal_expired', '多城候选已失效，请重新查询路线')
+        if row['scope_json'] != encode(scope):
+            reject('revision_conflict', '多城候选与当前旅行的版本或修订号不一致')
+        return TravelPlan.model_validate_json(row['plan_json'])
+
+    @staticmethod
     def _stale_pending(db, trip_id):
         db.execute("UPDATE drafts SET status='stale' WHERE trip_id=? AND status='pending'", (trip_id,))
 
@@ -195,8 +238,23 @@ class TravelStore:
         db.execute("INSERT INTO versions VALUES (?,?,?)", (trip_id, version, encode(result)))
         return result
 
-    def create_trip(self, body: CreateTrip):
+    def create_trip(self, request: CreateTrip | CreateJourneyTrip):
         def action(db):
+            if isinstance(request, CreateJourneyTrip):
+                plan = self._journey_proposal(db, request.proposal_id, [])
+                context = plan.journey.input
+                title = ' · '.join(stop['name'] for stop in context['stops'])
+                body = CreateTrip(trip_id=request.trip_id, request_id=request.request_id, plan=plan,
+                                  title=title[:200], city=title, party_size=context['party_size'],
+                                  start_date=context['start_date'], end_date=context['end_date'],
+                                  budget_cny=context['budget_cny'],
+                                  max_walking_minutes_per_leg=context['max_walking_minutes_per_leg'],
+                                  return_deadline=plan.arrival_at_return_station,
+                                  preferences=TripPreferences(stay_together=context['stay_together']))
+            else:
+                body = request
+                if body.plan.journey:
+                    reject('journey_proposal_required', '多城正式行程须选用 B 端核验过的候选', 422)
             if db.execute("SELECT 1 FROM trips WHERE trip_id=?", (body.trip_id,)).fetchone():
                 reject("trip_exists", "旅行ID已存在")
             constraints = TripConstraints.model_validate(body.model_dump(include=set(TripConstraints.model_fields)))
@@ -210,7 +268,7 @@ class TravelStore:
                         body.end_date.isoformat() if body.end_date else None, body.preferences.model_dump_json()))
             self._insert_version(db, body.trip_id, 1, body.plan, constraints, validation, 0, 0)
             return self._view(db, body.trip_id)
-        return self._mutate(body.trip_id, "create_trip", body, action)
+        return self._mutate(request.trip_id, "create_trip", request, action)
 
     def get_trip(self, trip_id):
         with self.transaction() as db:
@@ -271,21 +329,34 @@ class TravelStore:
             return result
         return self._mutate(trip_id, f"put_event:{event_id}", body, action)
 
-    def create_draft(self, trip_id, body: CreateDraft):
+    def create_draft(self, trip_id, body: CreateDraft | CreateJourneyDraft):
         def action(db):
             trip = self._trip(db, trip_id)
             self._check_tokens(trip, body)
             active = {event.event_id for event in self._events(db, trip_id) if event.active}
-            if active != set(body.handled_event_ids):
-                reject("event_set_conflict", "草案必须声明当前全部有效异常，不能遗漏或带入无效异常")
+            is_journey = self._version(db, trip_id, trip['current_version'])['plan'].get('journey') is not None
+            if isinstance(body, CreateJourneyDraft):
+                if not is_journey:
+                    reject('journey_proposal_required', '此旅行没有多城行程资料', 422)
+                plan = self._journey_proposal(db, body.proposal_id,
+                                              [trip_id, body.base_version, body.event_revision, body.history_revision])
+            else:
+                if is_journey or body.plan.journey:
+                    reject('journey_proposal_required', '多城草案须选用 B 端核验过的候选', 422)
+                if active != set(body.handled_event_ids):
+                    reject("event_set_conflict", "草案必须声明当前全部有效异常，不能遗漏或带入无效异常")
+                plan = body.plan
             if db.execute("SELECT 1 FROM drafts WHERE trip_id=? AND draft_id=?",
                           (trip_id, body.draft_id)).fetchone():
                 reject("draft_exists", "草案ID已存在，请使用新ID")
+            validation = self._evaluate(db, trip, plan)
+            if is_journey:
+                self._require_pass(validation)
             result = DraftView(
                 trip_id=trip_id, draft_id=body.draft_id, base_version=body.base_version,
                 event_revision=body.event_revision, history_revision=body.history_revision,
                 handled_event_ids=sorted(active), status="pending", committed_version=None,
-                plan=body.plan, validation=self._evaluate(db, trip, body.plan), created_at=datetime.now(timezone.utc),
+                plan=plan, validation=validation, created_at=datetime.now(timezone.utc),
             ).model_dump(mode="json")
             db.execute("INSERT INTO drafts VALUES (?,?,'pending',NULL,?)", (trip_id, body.draft_id, encode(result)))
             return result

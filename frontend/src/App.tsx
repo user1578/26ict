@@ -12,11 +12,12 @@ import { lastTripId, pageUrl, readPage, readTripId, rememberTripId, type Page } 
 import { ApiError, describeApiError } from './services/apiError.ts'
 import { createApi, resolveApiMode } from './services/client.ts'
 import { registerPlaces } from './services/dataset.ts'
-import { endpoint, resolvePlace } from './services/placeSearch.ts'
-import { farePattern, formLegs, journeyDates, journeyPlace, MAX_TRAVEL_DAYS, recommendJourney, stopWithPlace, transferInput, type JourneyBundle, type JourneyInput } from './services/journey.ts'
+import { createJourneyDraft, createJourneyTrip, replanJourney } from './services/httpApi.ts'
+import { endpoint, resolvePlace, type Endpoint } from './services/placeSearch.ts'
+import { farePattern, formLegs, journeyDates, journeyPlace, MAX_TRAVEL_DAYS, recommendJourney, registerJourneyPlaces, stopWithPlace, transferInput, type JourneyBundle, type JourneyInput } from './services/journey.ts'
 import { recommend, readPlanning, savePlanning, type PlanningBundle, type PlanningInput, type Recommendation, type Place } from './services/recommendations.ts'
 import { buildCandidatePlans, buildClosureEvent, buildCreateTripRequest, buildDelayEvent, buildDraftRequests, newId, nextEventId, type TripFormInput } from './services/planner.ts'
-import { addDays, formatDate } from './services/time.ts'
+import { addDays, formatDate, formatTime } from './services/time.ts'
 import type { DraftView, PutEventRequest, TripView, Validation, VersionView } from './types.ts'
 
 function initialForm(demo: boolean): TripFormValues {
@@ -29,6 +30,22 @@ function initialForm(demo: boolean): TripFormValues {
     startDate: addDays(today, 1), endDate: addDays(today, 2), arrivalTime: '09:00', returnTime: '17:00',
     keywords: '风景名胜', otherCosts: '', partySize: '3', budget: '1300', walkingLimit: '20',
     allowedModes: ['transit', 'walking'], stayTogether: true,
+  }
+}
+
+function restoreJourneyForm(input: JourneyInput): TripFormValues {
+  const placeEndpoint = (place: JourneyInput['origin']): Endpoint => ({ text: place.name,
+    place: { ...endpoint(place.name).place, name: place.name, planning_city: place.city, location: place.location, kind: 'area' } })
+  const localTime = (value: string | null) => value ? `${formatDate(value)}T${formatTime(value)}` : ''
+  return {
+    ...initialForm(false), origin: placeEndpoint(input.origin), roundTrip: input.round_trip,
+    stops: input.stops.map(stop => ({ id: stop.stop_id, endpoint: placeEndpoint(stop), days: String(stop.days),
+      arrivalPlace: stop.arrival_place, departurePlace: stop.departure_place })),
+    transfers: Object.fromEntries(input.transfers.map(leg => [`${leg.from_id}:${leg.to_id}`,
+      { mode: leg.mode ?? '', depart: localTime(leg.departure_at), arrive: localTime(leg.arrival_at), cost: leg.cost_cny ?? '' }])),
+    startDate: input.start_date, endDate: input.end_date, partySize: String(input.party_size), budget: input.budget_cny,
+    keywords: input.keywords, otherCosts: input.other_costs_cny ?? '', allowedModes: input.allowed_modes,
+    walkingLimit: input.max_walking_minutes_per_leg === null ? '' : String(input.max_walking_minutes_per_leg), stayTogether: input.stay_together,
   }
 }
 
@@ -93,6 +110,7 @@ export default function App() {
 
   const readTripState = useCallback(async (id: string) => {
     const [savedTrip, savedDrafts, savedVersions] = await Promise.all([api.getTrip(id), api.getDrafts(id), api.getVersions(id)])
+    registerJourneyPlaces([savedTrip.current_plan.plan, ...savedVersions.map(item => item.plan), ...savedDrafts.map(item => item.plan)])
     return { savedTrip, savedDrafts, savedVersions: savedVersions.length ? savedVersions : [savedTrip.current_plan] }
   }, [api])
 
@@ -269,6 +287,36 @@ export default function App() {
     finally { setProgress(null) }
   }
 
+  async function handleJourneySave(proposalId: string) {
+    if (mode !== 'real' || busy) return
+    clearMessages()
+    setProgress('正在保存全程行程…')
+    try {
+      const saved = await createJourneyTrip({ request_id: newId('create'), trip_id: newId('trip'), proposal_id: proposalId })
+      registerJourneyPlaces([saved.current_plan.plan])
+      setTrip(saved)
+      setJourney(null)
+      setDrafts([])
+      setVersions([saved.current_plan])
+      rememberTrip(saved)
+      setNotice('已保存整趟多城旅行为正式行程 V1。')
+    } catch (caught) { await handleError(caught) }
+    finally { setProgress(null) }
+  }
+
+  async function updateJourneyRecommendations(fresh: TripView) {
+    const bundle = await replanJourney(fresh.trip_id)
+    const options = bundle.candidates.flatMap(candidate => candidate.proposal_id && candidate.validation.overall === 'PASS'
+      ? [candidate.proposal_id] : [])
+    for (const proposal_id of options) {
+      await createJourneyDraft(fresh.trip_id, { proposal_id, request_id: newId('draft-request'), draft_id: newId('draft'),
+        base_version: fresh.current_version, event_revision: fresh.event_revision, history_revision: fresh.history_revision })
+    }
+    await refresh(fresh.trip_id)
+    setSelectedDraftId(null)
+    return options.length
+  }
+
   async function updateRecommendations(fresh: TripView, context: PlanningBundle) {
     const bundle = { ...await recommend(context.input, fresh.trip_id), map_selection: context.map_selection }
     registerPlaces(bundle.places)
@@ -290,12 +338,13 @@ export default function App() {
   }
 
   async function handleRequery() {
-    if (!trip || !planning || busy) return
+    if (!trip || (!planning && !trip.current_plan.plan.journey) || busy) return
     clearMessages()
     setProgress('正在核对最新变动，查询可用的调整方案…')
     try {
       const fresh = await api.getTrip(trip.trip_id)
-      const count = await updateRecommendations(fresh, planning)
+      const count = fresh.current_plan.plan.journey ? await updateJourneyRecommendations(fresh)
+        : planning ? await updateRecommendations(fresh, planning) : 0
       setNotice(count ? `已找到 ${count} 份可以比较和确认的调整方案。` : '已更新建议。还有条件待核实，暂不能确认新版本。')
     } catch (caught) { await handleError(caught, trip.trip_id) }
     finally { setProgress(null) }
@@ -305,7 +354,7 @@ export default function App() {
     if (!trip || busy) return
     clearMessages()
     setSheet(null)
-    if (mode === 'real' && !planning) {
+    if (mode === 'real' && !planning && !trip.current_plan.plan.journey) {
       setError('当前浏览器没有这趟旅行的原始规划资料。请用原来规划旅行的浏览器打开。')
       return
     }
@@ -315,7 +364,11 @@ export default function App() {
       await api.putEvent(fresh.trip_id, nextEventId(fresh), build(fresh))
       const updated = await refresh(fresh.trip_id)
       setProgress('正在查看哪些安排需要调整…')
-      if (mode === 'real' && planning) {
+      if (updated.current_plan.plan.journey) {
+        const count = await updateJourneyRecommendations(updated)
+        setNotice(count ? `已记录${label}，可比较 ${count} 份局部调整草案。`
+          : `已记录${label}。目前没有通过核验的局部调整，正式行程仍可查看。`)
+      } else if (mode === 'real' && planning) {
         await updateRecommendations(updated, planning)
         setNotice(simulationEvents ? `模拟${label}已记录，当前行程仍可查看。`
           : `${label}已记录。变动核实后可以确认新的安排，当前行程仍可查看。`)
@@ -331,7 +384,7 @@ export default function App() {
   async function handleConfirm(draft: DraftView) {
     if (!trip || busy || draft.status !== 'pending' || draft.validation.overall !== 'PASS') return
     const extra = planning?.candidates.find(candidate => JSON.stringify(candidate.plan) === JSON.stringify(draft.plan))
-    if (mode === 'real' && extra?.validation.overall !== 'PASS') { setError('天气、费用或路线资料还需核实，暂不能确认。'); return }
+    if (mode === 'real' && !trip.current_plan.plan.journey && extra?.validation.overall !== 'PASS') { setError('天气、费用或路线资料还需核实，暂不能确认。'); return }
     clearMessages()
     setProgress('正在保存你确认的行程…')
     try {
@@ -363,7 +416,9 @@ export default function App() {
     let active = true
     void readTripState(id).then(({ savedTrip, savedDrafts, savedVersions }) => {
       if (!active) return
-      const cached = readPlanning(id)
+      const savedJourney = savedTrip.current_plan.plan.journey
+      const cached = savedJourney ? null : readPlanning(id)
+      if (savedJourney) setForm(restoreJourneyForm(savedJourney.input))
       if (cached) {
         registerPlaces(cached.places)
         const input = cached.input
@@ -412,7 +467,7 @@ export default function App() {
     })} />}
     {route.page === 'explore' && <ExplorePage values={form} busy={busy} progress={progress} formError={formError} demo={mode === 'mock'} messages={messages} onChange={changeForm} onSubmit={() => void handleCreate()} />}
     {route.page === 'guide' && journey && !route.tripId && <JourneyPage mode={mode} bundle={journey} stops={form.stops} messages={messages} progress={progress}
-      busy={busy} onNavigate={openPage} onChooseStay={(id, place) => void handleJourneyStay(id, place)} />}
+      busy={busy} onNavigate={openPage} onSave={id => void handleJourneySave(id)} onChooseStay={(id, place) => void handleJourneyStay(id, place)} />}
     {route.page === 'guide' && (!journey || !!route.tripId) && <GuidePage mode={mode} planning={planning} trip={trip} drafts={drafts} draft={selectedDraft} busy={busy}
       restoring={restoring} messages={messages} progress={progress} onNavigate={openPage} onSave={candidate => void handleSave(candidate)}
       onChooseStay={place => void handleChooseStay(place)} onSignal={() => setSheet('signal')} onHistory={() => setSheet('history')}

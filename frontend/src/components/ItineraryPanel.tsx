@@ -23,8 +23,9 @@ function calendarFor(candidate: Recommendation, input: PlanningInput): CalendarD
   return days
 }
 
-export function ItineraryPanel({ candidate, input, compact = false, requiresReturn = true, destinationAddress }: {
+export function ItineraryPanel({ candidate, input, compact = false, requiresReturn = true, destinationAddress, stationDeadline }: {
   candidate: Recommendation; input: PlanningInput; compact?: boolean; requiresReturn?: boolean; destinationAddress?: string | null
+  stationDeadline?: string | null
 }) {
   const [week, setWeek] = useState(0)
   const [mapOpen, setMapOpen] = useState(false)
@@ -110,6 +111,6 @@ export function ItineraryPanel({ candidate, input, compact = false, requiresRetu
     </div>
     {requiresReturn && <div className="return-summary"><Icon name="route" size={21} /><div><strong>{compact ? '离开本城' : '返程到达'} · {input.return_station}</strong>
       <p>{routeText(returnLeg?.selected)} · {candidate.plan.arrival_at_return_station ? `预计 ${formatDateTime(candidate.plan.arrival_at_return_station)} 到站` : '到站时间待核实'}</p>
-      <p>最迟 {input.end_date} {input.return_time} 到达</p></div></div>}
+      <p>最迟 {stationDeadline ? formatDateTime(stationDeadline) : `${input.end_date} ${input.return_time}`} 到达</p></div></div>}
   </section>
 }

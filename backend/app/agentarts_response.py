@@ -11,13 +11,14 @@ _START_TO_FINAL = {"workflow_started": "workflow_finished", "task_start": "task_
 _FAILURE_EVENTS = {"error", "exception", "node_wait", "workflow_blocked"}
 _ERROR_FIELDS = ("error", "error_code", "error_msg", "error_message")
 _WORKFLOW_SCHEMAS = {"WF_PlanPipeline": "travelguard.plan.v1", "WF_Replan": "travelguard.replan.v1"}
+_JOURNEY_SCHEMAS = {"WF_PlanPipeline": "travelguard.journey.plan.v1", "WF_Replan": "travelguard.journey.replan.v1"}
 
 
 class AgentArtsExecutionError(AgentArtsError):
     """The provider explicitly reported an unsuccessful or interrupted execution."""
 
 
-def parse_agentarts_response(content_type: str, body: bytes) -> dict:
+def parse_agentarts_response(content_type: str, body: bytes, *, journey=False) -> dict:
     """Require a completed execution and the application-defined result field."""
     media_type = content_type.split(";", 1)[0].strip().lower()
     if media_type not in ("text/event-stream", "application/json"):
@@ -36,7 +37,7 @@ def parse_agentarts_response(content_type: str, body: bytes) -> dict:
         raise AgentArtsError("AgentArts JSON 响应缺少完整的执行事件")
 
     result_json, workflow = _completed_output(decoded)
-    return _candidate_batch(result_json, workflow)
+    return _candidate_batch(result_json, workflow, _JOURNEY_SCHEMAS if journey else _WORKFLOW_SCHEMAS)
 
 
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
@@ -223,7 +224,7 @@ def _workflow_output(final: dict) -> str:
     return result_json
 
 
-def _candidate_batch(result_json: str, output_workflow: str | None) -> dict:
+def _candidate_batch(result_json: str, output_workflow: str | None, schemas: dict[str, str]) -> dict:
     batch = _json_object(result_json)
     workflow = batch.get("workflow")
     request_id = batch.get("request_id")
@@ -231,9 +232,9 @@ def _candidate_batch(result_json: str, output_workflow: str | None) -> dict:
     if (
         _has_error(batch)
         or not isinstance(workflow, str)
-        or workflow not in _WORKFLOW_SCHEMAS
+        or workflow not in schemas
         or (output_workflow is not None and output_workflow != workflow)
-        or batch.get("schema_version") != _WORKFLOW_SCHEMAS[workflow]
+        or batch.get("schema_version") != schemas[workflow]
         or batch.get("status") != "ready_for_backend_verification"
         or not isinstance(request_id, str)
         or not request_id.strip()

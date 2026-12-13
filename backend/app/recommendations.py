@@ -10,7 +10,7 @@ from typing import Annotated
 
 from pydantic import Field, StringConstraints, model_validator
 
-from .external_schemas import Mode, PlaceRulesRequest, RouteRequest, SearchPlacesRequest, WeatherRequest
+from .external_schemas import Mode, Place, PlaceRulesRequest, RouteRequest, SearchPlacesRequest, WeatherRequest
 from .schemas import Check, Status
 from .travel_schemas import Contract, TravelPlan, TripConstraints
 from .travel_validation import validate_snapshot
@@ -278,7 +278,8 @@ class RecommendationEngine:
                 return place, visit_start, visit_end
         return None
 
-    def recommend(self, body, trip=None, *, route_limit=None, local_segment=False, requires_return=True):
+    def recommend(self, body, trip=None, *, route_limit=None, local_segment=False, requires_return=True,
+                  station_deadline=None, journey_history=None):
         # A fresh engine is used for each request; maps and rules aren't persisted as trusted facts.
         self.route_cache.clear()
         self.weather_cache.clear()
@@ -301,10 +302,13 @@ class RecommendationEngine:
             result = searches[-1] if index == 1 and query == body.arrival_station else self.amap.search_places(
                 SearchPlacesRequest(city=body.city, keywords=query, limit=3))
             searches.append(result)
-            stations.append((result.data or [None])[0])
+            matches = result.data or []
+            stations.append(next((p for p in matches if p.name == query), None) if local_segment
+                            else next(iter(matches), None))
         arrival = stations[0]
         returning = stations[1] if requires_return else None
-        arrival_search, return_search = searches[-2:]
+        arrival_search = searches[-2] if requires_return else searches[-1]
+        return_search = searches[-1] if requires_return else None
         lodging=None
         if body.lodging_poi_id and body.lodging_name:
             stay=self.amap.search_places(SearchPlacesRequest(city=body.city,keywords=body.lodging_name,limit=10))
@@ -312,6 +316,9 @@ class RecommendationEngine:
         pool = list(places.values())[:50 if long_trip else 18]
         if lodging:
             places[lodging.poi_id]=lodging
+        for day, _ in (journey_history or {}).values():
+            place = Place.model_validate(day['place'])
+            places[place.poi_id] = place
         originals = {a.id: a for a in trip.current_plan.plan.activities} if trip else {}
         original_pois = dict.fromkeys(a.poi_id for a in originals.values())
         locked = set(trip.locked_activity_ids) if trip else set()
@@ -407,6 +414,19 @@ class RecommendationEngine:
                 uncertain=True
                 unverified.append('所选住宿地点未能重新取得，住宿往返路线未知。')
             for position, activity in enumerate(activities):
+                # Reuse verified route, ticket and forecast facts for completed activities.
+                recorded = (journey_history or {}).get(activity['id'])
+                if recorded:
+                    day_view, leg = recorded
+                    day_views.append(day_view)
+                    legs.append(leg)
+                    selected = leg['selected']
+                    walking_total += selected['walking_minutes']
+                    duration_total += selected['duration_minutes']
+                    known_transport += Decimal(selected['cost_cny']) * body.party_size
+                    known_tickets += Decimal(day_view['rules']['data']['ticket_price_cny']) * body.party_size
+                    last = activity
+                    continue
                 original = originals.get(activity['id'])
                 place = places.get(activity['poi_id'])
                 start = datetime.fromisoformat(activity['start_at'])
@@ -544,7 +564,8 @@ class RecommendationEngine:
             if last and requires_return:
                 departure = datetime.fromisoformat(last['end_at'])
                 early = departure.astimezone(TZ).date() < body.end_date
-                response = None if (long_trip or local_segment) and early else self.route(places.get(last['poi_id']), returning, body, departure)
+                response = (None if (long_trip or local_segment) and early and station_deadline is None
+                            else self.route(places.get(last['poi_id']), returning, body, departure))
                 selected = self.choose(response, profile, body, require_priced=last['id'] in replacements)
                 legs.append({'from_name':places[last['poi_id']].name if last['poi_id'] in places else last['poi_id'],
                     'to_name':returning.name if returning else body.return_station, 'activity_id':None,
@@ -587,7 +608,7 @@ class RecommendationEngine:
             known += fixed_cost
             constraints = trip.constraints if trip else TripConstraints(budget_cny=body.budget_cny,
                 max_walking_minutes_per_leg=body.max_walking_minutes_per_leg,
-                return_deadline=stamp(body.end_date,body.return_time) if requires_return else None)
+                return_deadline=(station_deadline or stamp(body.end_date,body.return_time)) if requires_return else None)
             if not activities:
                 # Empty provider search is a genuine failure, never a seeded Wuhan itinerary.
                 continue
@@ -655,7 +676,7 @@ class RecommendationEngine:
         return {'generator':'rules-v1','format_version':2,'distinct_shortfall':max(0,3-len(candidates)),'agentarts_connected':False,'input':json_value(body),
             'places':[json_value(p) for p in places.values()], 'searches':[json_value(r) for r in searches],
             'arrival_candidates':[json_value(p) for p in (arrival_search.data or [])],
-            'return_candidates':[json_value(p) for p in (return_search.data or [])],
+            'return_candidates':[json_value(p) for p in (return_search.data or [])] if return_search else [],
             'candidates':candidates, 'trip_request':{'title':f'{body.city} · {body.start_date} 至 {body.end_date}',
                 'city':body.city,'party_size':body.party_size,'start_date':body.start_date.isoformat(),'end_date':body.end_date.isoformat(),
                 'preferences':{'stay_together':body.stay_together},'budget_cny':str(body.budget_cny),

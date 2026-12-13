@@ -11,6 +11,7 @@ import type {
 } from '../types.ts'
 import { ApiError, type ValidationIssue } from './apiError.ts'
 import type { TravelGuardApi } from './client.ts'
+import type { JourneyReplan } from './journey.ts'
 
 interface ErrorDetail {
   code?: string
@@ -72,6 +73,19 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 const tripPath = (tripId: string) => `/api/trips/${encodeURIComponent(tripId)}`
 const draftPath = (tripId: string, draftId: string) =>
   `${tripPath(tripId)}/drafts/${encodeURIComponent(draftId)}`
+
+export function createJourneyTrip(body: {request_id: string; trip_id: string; proposal_id: string}) {
+  return request<TripView>('POST', '/api/trips', body)
+}
+
+export function replanJourney(tripId: string) {
+  return request<JourneyReplan>('POST', `${tripPath(tripId)}/journey/recommendations`)
+}
+
+export function createJourneyDraft(tripId: string, body: Pick<CreateDraftRequest,
+  'request_id' | 'draft_id' | 'base_version' | 'event_revision' | 'history_revision'> & { proposal_id: string }) {
+  return request<DraftView>('POST', `${tripPath(tripId)}/drafts`, body)
+}
 
 export const httpApi: TravelGuardApi = {
   mode: 'real',
