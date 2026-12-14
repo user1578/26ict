@@ -1,0 +1,54 @@
+{
+  "scope": "journey",
+  "schema_version": "travelguard.journey.request.v1",
+  "intent": "plan",
+  "request_id": "fixture-hangzhou-nanjing-plan",
+  "data_mode": "simulation",
+  "start_date": "2027-01-16",
+  "end_date": "2027-01-18",
+  "timezone": "+08:00",
+  "origin": {"name": "上海"},
+  "party_size": 2,
+  "budget_cny": "565.00",
+  "other_costs_cny": "80.00",
+  "round_trip": true,
+  "keywords": "博物馆与公园",
+  "stay_together": true,
+  "allowed_modes": ["transit", "walking"],
+  "max_walking_minutes_per_leg": 20,
+  "stops": [
+    {"stop_id": "hangzhou", "name": "杭州", "city": "杭州", "days": 2},
+    {"stop_id": "nanjing", "name": "南京", "city": "南京", "days": 1}
+  ],
+  "transfers": [
+    {"from_id": "origin", "to_id": "hangzhou", "mode": "rail", "departure_at": "2027-01-16T07:00:00+08:00", "arrival_at": "2027-01-16T09:00:00+08:00", "cost_cny": "120.00", "timing": "provided"},
+    {"from_id": "hangzhou", "to_id": "nanjing", "mode": "rail", "departure_at": "2027-01-18T07:00:00+08:00", "arrival_at": "2027-01-18T09:00:00+08:00", "cost_cny": "140.00", "timing": "provided"},
+    {"from_id": "nanjing", "to_id": "return", "mode": "rail", "departure_at": "2027-01-18T19:00:00+08:00", "arrival_at": "2027-01-18T21:00:00+08:00", "cost_cny": "110.00", "timing": "provided"}
+  ],
+  "grounded_stops": [
+    {"stop_id": "hangzhou", "options": [
+      {"option_id": "less_walking", "known_cost_cny": "52.00", "departure_station_arrival_at": "2027-01-17T16:30:00+08:00", "walking_minutes": 17, "travel_minutes": 65,
+       "activities": [
+         {"id": "hz-day1", "poi_id": "sim-hz-museum", "name": "杭州博物馆（模拟）", "start_at": "2027-01-16T10:00:00+08:00", "end_at": "2027-01-16T11:30:00+08:00", "booking_required": false},
+         {"id": "hz-day2", "poi_id": "sim-hz-garden", "name": "西湖郭庄（模拟）", "start_at": "2027-01-17T14:00:00+08:00", "end_at": "2027-01-17T15:30:00+08:00", "booking_required": false}
+       ]},
+      {"option_id": "balanced", "known_cost_cny": "76.00", "departure_station_arrival_at": "2027-01-17T17:15:00+08:00", "walking_minutes": 24, "travel_minutes": 78,
+       "activities": [
+         {"id": "hz-day1", "poi_id": "sim-hz-museum", "name": "杭州博物馆（模拟）", "start_at": "2027-01-16T10:00:00+08:00", "end_at": "2027-01-16T11:30:00+08:00", "booking_required": false},
+         {"id": "hz-day2", "poi_id": "sim-hz-west-lake", "name": "西湖（模拟）", "start_at": "2027-01-17T14:30:00+08:00", "end_at": "2027-01-17T16:00:00+08:00", "booking_required": false}
+       ]}
+    ]},
+    {"stop_id": "nanjing", "options": [
+      {"option_id": "balanced", "known_cost_cny": "39.00", "departure_station_arrival_at": "2027-01-18T17:30:00+08:00", "walking_minutes": 22, "travel_minutes": 60,
+       "activities": [
+         {"id": "nj-morning", "poi_id": "sim-nj-city-park", "name": "玄武湖（模拟）", "start_at": "2027-01-18T10:00:00+08:00", "end_at": "2027-01-18T11:30:00+08:00", "booking_required": false},
+         {"id": "nj-afternoon", "poi_id": "sim-nj-closed", "name": "南京博物院（模拟）", "start_at": "2027-01-18T14:00:00+08:00", "end_at": "2027-01-18T15:30:00+08:00", "booking_required": false}
+       ]},
+      {"option_id": "weather", "known_cost_cny": "58.00", "departure_station_arrival_at": "2027-01-18T17:00:00+08:00", "walking_minutes": 18, "travel_minutes": 70,
+       "activities": [
+         {"id": "nj-morning", "poi_id": "sim-nj-city-park", "name": "玄武湖（模拟）", "start_at": "2027-01-18T10:00:00+08:00", "end_at": "2027-01-18T11:30:00+08:00", "booking_required": false},
+         {"id": "nj-afternoon-alt", "poi_id": "sim-nj-archive", "name": "南京市博物馆（模拟）", "start_at": "2027-01-18T14:00:00+08:00", "end_at": "2027-01-18T15:30:00+08:00", "booking_required": false}
+       ]}
+    ]}
+  ]
+}

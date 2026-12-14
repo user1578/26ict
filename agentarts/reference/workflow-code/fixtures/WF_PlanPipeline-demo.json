@@ -1,0 +1,60 @@
+{
+  "data_mode": "simulation",
+  "city": "武汉",
+  "date": "2026-11-28",
+  "timezone": "+08:00",
+  "budget_cny": "300.00",
+  "preferences": "安排下午活动 A2。全天从第一个活动地点开始。",
+  "fixed_activities": [
+    {
+      "activity_id": "A1",
+      "name": "博物馆参观（模拟）",
+      "start_at": "2026-11-28T10:00:00+08:00",
+      "end_at": "2026-11-28T11:30:00+08:00",
+      "opening_status": "confirmed_open",
+      "booking_required": true,
+      "booking_status": "confirmed",
+      "travel_minutes_from_previous": null,
+      "walking_minutes_from_previous": null,
+      "cost_cny": "0.00"
+    }
+  ],
+  "optional_activities": [
+    {
+      "activity_id": "A2",
+      "name": "江边展馆（模拟）",
+      "start_at": "2026-11-28T14:00:00+08:00",
+      "end_at": "2026-11-28T15:30:00+08:00",
+      "opening_status": "confirmed_open",
+      "booking_required": false,
+      "booking_status": "not_required",
+      "travel_minutes_from_previous": 30,
+      "walking_minutes_from_previous": 10,
+      "cost_cny": "60.00"
+    }
+  ],
+  "travel_legs": [
+    {
+      "from": "A1",
+      "to": "A2",
+      "travel_minutes": 30,
+      "walking_minutes": 10,
+      "cost_cny": "8.00"
+    },
+    {
+      "from": "A2",
+      "to": "station",
+      "travel_minutes": 40,
+      "walking_minutes": 12,
+      "cost_cny": "12.00"
+    }
+  ],
+  "constraints": {
+    "return_station_id": "station",
+    "return_deadline": "2026-11-28T16:15:00+08:00",
+    "return_deadline_kind": "station_arrival",
+    "max_walking_minutes_per_leg": 20
+  },
+  "request": "请新建武汉模拟行程并完成完整初始行程演示，自动依次核算预算和核验约束，输出待人工确认草案。",
+  "intent": "完整初始行程演示"
+}

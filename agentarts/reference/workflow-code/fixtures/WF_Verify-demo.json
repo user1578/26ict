@@ -1,0 +1,105 @@
+{
+  "data_mode": "simulation",
+  "candidate": {
+    "option_id": "wuhan-demo",
+    "charges": [
+      {
+        "id": "charge-A1-activity",
+        "amount_cny": "0.00",
+        "status": "planned"
+      },
+      {
+        "id": "charge-A2-activity",
+        "amount_cny": "60.00",
+        "status": "planned"
+      },
+      {
+        "id": "charge-A1-to-A2-travel",
+        "amount_cny": "8.00",
+        "status": "planned"
+      },
+      {
+        "id": "charge-A2-to-station-travel",
+        "amount_cny": "12.00",
+        "status": "planned"
+      }
+    ],
+    "refunds": [],
+    "activities": [
+      {
+        "activity_id": "A1",
+        "name": "博物馆参观（模拟）",
+        "start_at": "2026-11-28T10:00:00+08:00",
+        "end_at": "2026-11-28T11:30:00+08:00",
+        "opening_status": "confirmed_open",
+        "booking_required": true,
+        "booking_status": "confirmed",
+        "travel_minutes_from_previous": null,
+        "walking_minutes_from_previous": null
+      },
+      {
+        "activity_id": "A2",
+        "name": "江边展馆（模拟）",
+        "start_at": "2026-11-28T14:00:00+08:00",
+        "end_at": "2026-11-28T15:30:00+08:00",
+        "opening_status": "confirmed_open",
+        "booking_required": false,
+        "booking_status": "not_required",
+        "travel_minutes_from_previous": 30,
+        "walking_minutes_from_previous": 10
+      }
+    ],
+    "arrival_at_return_station": "2026-11-28T16:10:00+08:00",
+    "return_completed_at": null
+  },
+  "constraints": {
+    "return_station_id": "station",
+    "return_deadline": "2026-11-28T16:15:00+08:00",
+    "return_deadline_kind": "station_arrival",
+    "max_walking_minutes_per_leg": 20
+  },
+  "fixed_activities": [
+    {
+      "activity_id": "A1",
+      "name": "博物馆参观（模拟）",
+      "start_at": "2026-11-28T10:00:00+08:00",
+      "end_at": "2026-11-28T11:30:00+08:00",
+      "opening_status": "confirmed_open",
+      "booking_required": true,
+      "booking_status": "confirmed",
+      "travel_minutes_from_previous": null,
+      "walking_minutes_from_previous": null
+    }
+  ],
+  "travel_legs": [
+    {
+      "from": "A1",
+      "to": "A2",
+      "travel_minutes": 30,
+      "walking_minutes": 10,
+      "cost_cny": "8.00"
+    },
+    {
+      "from": "A2",
+      "to": "station",
+      "travel_minutes": 40,
+      "walking_minutes": 12,
+      "cost_cny": "12.00"
+    }
+  ],
+  "budget_result": {
+    "data_mode": "simulation",
+    "option_id": "wuhan-demo",
+    "status": "PASS",
+    "cost_complete": true,
+    "budget_cny": "300.00",
+    "total_cost_cny": "80.00",
+    "remaining_budget_cny": "220.00",
+    "missing_information": [],
+    "errors": [],
+    "paid_cny": "0.00",
+    "planned_cny": "80.00",
+    "received_cny": "0.00",
+    "pending_cny": "0.00"
+  }
+}

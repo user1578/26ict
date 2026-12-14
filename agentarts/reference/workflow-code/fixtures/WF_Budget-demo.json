@@ -1,0 +1,14 @@
+{
+  "data_mode": "simulation",
+  "budget_cny": "300.00",
+  "candidate": {
+    "option_id": "wuhan-demo",
+    "charges": [
+      { "id": "charge-A1-activity", "amount_cny": "0.00", "status": "planned" },
+      { "id": "charge-A2-activity", "amount_cny": "60.00", "status": "planned" },
+      { "id": "charge-A1-to-A2-travel", "amount_cny": "8.00", "status": "planned" },
+      { "id": "charge-A2-to-station-travel", "amount_cny": "12.00", "status": "planned" }
+    ],
+    "refunds": []
+  }
+}
