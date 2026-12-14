@@ -1,6 +1,22 @@
-# TravelGuard AgentArts v0.2.6-ab 本地候选
+# TravelGuard AgentArts v0.2.6-ab
 
 本版本基于集成分支 `11c7197a8acbf32fd847fa364cccd4a6d41f0600` 和仓库内脱敏的 `v0.2.5-ab` 备份。总控按顶层 `intent` 路由一次，两条既有工作流根据 `scope` 和 `schema_version` 分流。单城沿用原有 `WF_Plan`、预算和核验节点。多城直接组合 B 提供的逐站日程，把候选 ID 交回 B。 [B 端契约](../../../docs/api_contract.md#多城-agentarts-契约与联调条件)
+
+## 2026-12-14 华为云验收
+
+西南-贵阳一区的现有运行时 `travelguard-ab-021` 部署了 `v0.2.6-ab`。两条子工作流在总控中均使用 Terminal。部署面板仍可选择回滚版本 `v0.2.5-ab`（`1796739489829`）。
+
+| 应用 | `v0.2.6-ab` 版本 ID | 旧版本 ID |
+| --- | --- | --- |
+| `TravelGuard_Main` | `1797250226670` | `1796739489829` |
+| `WF_PlanPipeline` | `1797250061746` | `1796723867991` |
+| `WF_Replan` | `1797250028696` | `1796739060127` |
+
+单城分支仍绑定 `WF_Plan`（`1796723063726`）、`WF_Budget`（`1796579998176`）和 `WF_Verify`（`1796578210605`）。原生导出的新版总控包包含上述绑定和两条子工作流。该包在本机保存，SHA-256 为 `1e4378772b4ef0c96fa73d2cd83fa2eaaf135c4f744aa625edaf54f092f64cee`。
+
+Playwright 从 React 网页完成杭州与南京两日行程。初规划和南京局部重规划分别取得 `travelguard.journey.plan.v1` 和 `travelguard.journey.replan.v1` 终态 SSE，网页两次均显示「AgentArts 推荐 · 后端已复核」。在 V1 上标注模拟闭馆后，候选将六合图书馆替换为六合博物馆新馆。确认后保存 V2，杭州活动、锁定记录、跨城交通、费用和 V1 快照保留。全程核验金额为 201 元，其中跨城交通 183 元。车票按公布票价录入。已付款保护由后端生命周期测试覆盖。 [上海虹桥至杭州东](https://train.qunar.com/train/tickets/shanghaihongqiao-to-hangzhoudong/2026-12-17) · [杭州东至南京南](https://train.qunar.com/train/tickets/hangzhoudong-to-nanjingnan/2026-12-18) · [南京六合博物馆参观信息](https://www.njlh.gov.cn/hdjln/rdhyn/202603/t20260320_5809700.html)
+
+杭州单城的真实初规划与模拟延误重规划也取得终态 SSE，初始方案保存 V1，调整以待确认草案展示。本轮共发起 4 次正式调用。MaaS 当日统计为 6 次模型请求、27,850 个输入 Token 和 16,359 个输出 Token，按较高一档的未命中缓存单价估算约 0.187 元。查询时体验版剩余 19.918 / 20 CU。调用记录、费用查询证据和验收截图保存在本机联调目录。 [MaaS 费率](https://support.huaweicloud.com/price-maas/price-maas-0002.html) · [AgentArts 计费](https://support.huaweicloud.com/price-agentarts/agentarts_08_0003.html)
 
 | 文件 | 用途 |
 | --- | --- |
@@ -10,7 +26,7 @@
 | [旅程初规划输入](inputs/journey-plan.json) · [南京闭馆重规划输入](inputs/journey-replan.json) | 可直接复制到控制台 `query` 的模拟 JSON 输入，保留 `data_mode=simulation` |
 | [TravelGuard_Main.jsonl](../../exports/TravelGuard_Main.jsonl) · [TravelGuard_workflows.jsonl](../../exports/TravelGuard_workflows.jsonl) | 保留原始总控和工作流发布依赖的脱敏回滚包 |
 
-探针包使用独立资源名和 UUID，适用于未来隔离导入。总控和完整业务链按清单在隔离画布绑定后，导出该空间生成的原生 JSONL 作为新版云端备份。探针的原生导入、平台沙箱执行、目标版本 ID 及真实 SSE 留给隔离联调验收。官方导入界面的勾选覆盖会影响同名资源，导入前核对目标空间和预览。 [华为云工作流导入导出](https://support.huaweicloud.com/lowcode-agentarts/agentarts_05_0058.html)
+探针包使用独立资源名和 UUID，可用于隔离环境单独验证代码节点。完整业务链通过已绑定的总控部署验收，实际版本与备份记录见上文。官方导入界面的勾选覆盖会影响同名资源，导入前核对目标空间和预览。 [华为云工作流导入导出](https://support.huaweicloud.com/lowcode-agentarts/agentarts_05_0058.html)
 
 ## 隔离空间装配
 

@@ -104,10 +104,11 @@ def save_v1(client, bundle):
     return created
 
 
-def close_place(client, activity, trip, *, verified=True, event_id='closure'):
+def close_place(client, activity, trip, *, verified=True, event_id='closure', simulation=False):
     request = {'request_id': f'{event_id}-{trip["event_revision"]}', 'expected_event_revision': trip['event_revision'],
                'kind': 'poi_closed', 'poi_id': activity['poi_id'], 'effective_at': activity['start_at'],
-               'source': 'reported', 'evidence_ref': 'fixture:venue-closure',
+               'source': 'simulation' if simulation else 'reported',
+               'evidence_ref': 'simulation:venue-closure' if simulation else 'fixture:venue-closure',
                'verification_status': 'verified' if verified else 'unverified'}
     return ok(client.put(f'/api/trips/test-journey/events/{event_id}', json=request))
 
@@ -219,7 +220,7 @@ def install_agentarts(monkeypatch, mutate=lambda batch, query: None):
                    for i, vector in enumerate(choices, 1)]
         result = {'workflow': workflow, 'schema_version': f'travelguard.journey.{query["intent"]}.v1',
                   'scope': 'journey', 'request_id': query['request_id'], 'options': options,
-                  'recommended_option_id': options[-1]['option_id'], 'data_mode': 'real',
+                  'recommended_option_id': options[-1]['option_id'], 'data_mode': query['data_mode'],
                   'status': 'ready_for_backend_verification', 'requires_backend_verification': True,
                   'requires_user_confirmation': True, 'auto_submit': False}
         if replanning:
@@ -260,6 +261,25 @@ def test_journey_agentarts_contract_plan_and_replan(client, monkeypatch):
     assert adjusted['agentarts_status'] == 'validated' and len(requests) == 2
     assert requests[-1]['affected_stop_ids'] == ['nanjing'] and requests[-1]['event_revision'] == 1
     assert requests[-1]['active_events'][0]['evidence_ref'] == 'verified-event-1'
+
+
+def test_simulated_city_event_requires_explicit_gate_and_keeps_its_label(client, monkeypatch):
+    requests = install_agentarts(monkeypatch)
+    monkeypatch.setenv('TRAVELGUARD_AGENTARTS_SIMULATION_ENABLED', 'false')
+    body = short_journey()
+    result = setup_journey(client, body, journey_engine(datetime.fromisoformat(body['start_date']).date(), real=True))
+    trip = save_v1(client, result)
+    close_place(client, trip['current_plan']['plan']['activities'][-1], trip, simulation=True)
+    endpoint = '/api/trips/test-journey/journey/recommendations'
+    assert ok(client.post(endpoint))['agentarts_status'] == 'insufficient_evidence'
+    assert len(requests) == 1
+
+    monkeypatch.setenv('TRAVELGUARD_AGENTARTS_SIMULATION_ENABLED', 'true')
+    adjusted = ok(client.post(endpoint))
+    assert adjusted['agentarts_status'] == 'validated' and adjusted['agentarts_data_mode'] == 'simulation'
+    assert len(requests) == 2 and requests[-1]['data_mode'] == 'simulation'
+    assert requests[-1]['active_events'][0]['source'] == 'simulation'
+    assert requests[-1]['active_events'][0]['evidence_ref'] == 'simulation:verified-event-1'
 
 
 def test_versioned_workflow_nodes_round_trip_with_actual_backend_queries(client, monkeypatch):

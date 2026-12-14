@@ -18,7 +18,7 @@ export function DecisionDock({ trip, drafts, busy, selectedDraftId, onSelect, on
         const confirmable = draft.validation.overall === 'PASS' && (!requireRecommendation || rule?.validation.overall === 'PASS')
         const selected = draft.draft_id === selectedDraftId
         return <article key={draft.draft_id} data-testid="draft-card" className={selected ? 'selected-adjustment' : ''}>
-          <h4>{rule?.label ?? `调整方案 ${index + 1}`}{draft.plan.journey?.source === 'agentarts' && ' · AgentArts 推荐'}</h4>
+          <h4>{rule?.label ?? `调整方案 ${index + 1}`}{draft.plan.journey?.source === 'agentarts' && ' · AgentArts 推荐 · 后端已复核'}</h4>
           <PlanChanges base={trip.current_plan.plan} proposal={draft.plan} />
           {confirmable ? <p className="activity-note">确认后保存为新版本，其余调整方案失效。</p>
             : <p className="guide-warning">这份调整还有条件待核实，暂不能确认。</p>}

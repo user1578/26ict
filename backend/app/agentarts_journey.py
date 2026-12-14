@@ -19,11 +19,11 @@ def grounded(plan):
     ) and all(leg['timing'] == 'provided' or _real_source(leg['evidence'] or {}) for leg in journey['transfers'])
 
 
-def build_journey_query(bundle, choices, trip=None):
+def build_journey_query(bundle, choices, trip=None, data_mode='real'):
     body = bundle['input']
     query = {
         'schema_version': 'travelguard.journey.request.v1', 'scope': 'journey',
-        'intent': 'replan' if trip else 'plan', 'request_id': uuid4().hex, 'data_mode': 'real',
+        'intent': 'replan' if trip else 'plan', 'request_id': uuid4().hex, 'data_mode': data_mode,
         'start_date': body['start_date'], 'end_date': body['end_date'], 'timezone': '+08:00',
         'origin': {'name': body['origin']['name']}, 'party_size': body['party_size'], 'budget_cny': body['budget_cny'],
         'round_trip': body['round_trip'], 'keywords': body['keywords'], 'stay_together': body['stay_together'],
@@ -54,13 +54,14 @@ def build_journey_query(bundle, choices, trip=None):
             })
     if trip:
         now = datetime.now(timezone.utc)
+        event_prefix = 'simulation:' if data_mode == 'simulation' else ''
         query.update(
             trip_id=trip.trip_id, formal_version=trip.current_version, event_revision=trip.event_revision,
             history_revision=trip.history_revision, locked_activity_ids=trip.locked_activity_ids,
             affected_stop_ids=bundle['affected_stop_ids'],
             protected_activity_ids=[a.id for a in trip.current_plan.plan.activities
                                     if a.end_at <= now or a.booking_status == 'confirmed' or a.id in trip.locked_activity_ids],
-            active_events=[{**e.model_dump(mode='json'), 'evidence_ref': f'verified-event-{i}'}
+            active_events=[{**e.model_dump(mode='json'), 'evidence_ref': f'{event_prefix}verified-event-{i}'}
                            for i, e in enumerate((e for e in trip.events if e.active), 1)],
         )
     return query
@@ -97,20 +98,34 @@ def match_journey_options(batch, query):
     return sorted(matched, key=lambda option: option[0] != first)
 
 
+def journey_event_mode(trip):
+    if trip is None:
+        return 'real'
+    events = [event for event in trip.events if event.active]
+    if not events or any(event.verification_status != 'verified' for event in events):
+        return None
+    if all(event.source == 'reported' and not event.evidence_ref.startswith('simulation:') for event in events):
+        return 'real'
+    if (os.getenv('TRAVELGUARD_AGENTARTS_SIMULATION_ENABLED', '').strip().lower() == 'true'
+            and all(event.source == 'simulation' and event.evidence_ref.startswith('simulation:') for event in events)):
+        return 'simulation'
+    return None
+
+
 def recommend_journey_with_agentarts(bundle, trip=None):
     if not all(os.getenv(key, '').strip().lower() == 'true' for key in
                ('TRAVELGUARD_AGENTARTS_ENABLED', 'TRAVELGUARD_AGENTARTS_JOURNEY_ENABLED')):
         return bundle
     choices = [candidate for candidate in bundle['candidates'] if candidate['plan'] and grounded(candidate['plan'])]
-    if not choices or (trip and any(event.active and (event.source != 'reported'
-            or event.verification_status != 'verified' or event.evidence_ref.startswith('simulation:')) for event in trip.events)):
+    data_mode = journey_event_mode(trip)
+    if not choices or data_mode is None:
         return {**bundle, 'agentarts_status': 'insufficient_evidence'}
     try:
         settings = AgentArtsSettings.from_env()
     except AgentArtsError:
         return {**bundle, 'agentarts_status': 'not_configured'}
 
-    query = build_journey_query(bundle, choices, trip)
+    query = build_journey_query(bundle, choices, trip, data_mode)
     trace_id = None
     try:
         invocation = invoke_agentarts(settings, query)
@@ -136,4 +151,4 @@ def recommend_journey_with_agentarts(bundle, trip=None):
     accepted = {row['profile'] for row in ranked}
     ranked.extend(row for row in bundle['candidates'] if row['profile'] not in accepted)
     return {**bundle, 'agentarts_connected': True, 'agentarts_status': 'validated',
-            'agentarts_trace_id': trace_id, 'candidates': ranked}
+            'agentarts_trace_id': trace_id, 'agentarts_data_mode': data_mode, 'candidates': ranked}
