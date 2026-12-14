@@ -47,7 +47,7 @@
 
 | 场景 | 典型痛点 | TravelGuard 应对机制 |
 | --- | --- | --- |
-| **行前多方案权衡** | 单纯文本攻略缺乏真实步行耗时、换乘成本、天气风险与预约规则校验 | 接入高德实测路线与和风 7 日逐日预报，生成「少步行 / 均衡 / 室内优先」可比候选并标注核验状态 |
+| **行前多方案权衡** | 单纯文本攻略缺乏步行耗时估算、换乘成本、天气风险与预约规则校验 | 接入高德地图路线估算与和风 7 日逐日预报，生成「少步行 / 均衡 / 室内优先」可比候选并标注核验状态 |
 | **多城跨城串联规划** | 多目的地行程容易出现跨城接驳冲突、整团预算超支或局部费用重复计入 | 支持 2–6 站串联、跨城铁路/公路接驳窗口校验与跨城/城内/整团其他费用分项账本 |
 | **行中突发事件重规划** | 遇到列车晚点、景点临时闭馆或连续多起异常时，大模型容易推翻全盘计划或改动已付款项 | 绑定 `formal_version`、`event_revision`、`history_revision`，仅对受影响活动做**最小必要局部替换**，锁定已完成或已付款事实 |
 | **弱证据/缺失数据防幻觉** | 传统 AI 常在缺少票价、开放时间或预报超出范围时臆测“可行” | 严格执行 `PASS / FAIL / UNKNOWN / NOT_APPLICABLE` 四态语义，存在 `UNKNOWN` 或 `FAIL` 时禁止提交正式版本 |
@@ -59,7 +59,7 @@
 1. **单城与多城 AI 行程规划**：支持 1–30 天行程配置、同行人数与预算设定、多交通方式筛选（公交地铁 / 步行 / 骑行 / 驾车），结合 AgentArts 候选筛选与后端二次核验输出「AgentArts 推荐 · 后端已复核」方案。
 2. **多事件感知的最小必要重规划**：支持上报交通延误（`train_delay`）与景点关闭（`poi_closed`）事件，递增 `event_revision` 并自动使过时草案（`stale`）失效；重规划仅调整受影响城市或时段，保留未受影响城市的 `keep` 安排。
 3. **确定性预算与硬约束引擎**：所有金额采用**整数分 / 十进制字符串**计算，严格执行 `保守支出 = 已付 + 计划 - 已到账退款`（待到账退款不抵扣），同步校验时间冲突、步行上限、开放时段、预约状态与返程截止时间。
-4. **不可篡改历史锁定与版本追溯**：支持通过 `/api/trips/{trip_id}/locks` 锁定已完成活动，生成不可覆盖的 `V1 → V2 → …` 正式版本快照与确认审计记录（必须 `user_confirmed: true` 且 `validation.overall === "PASS"` 才允许落库）。
+4. **历史版本保护与追溯**：支持通过 `/api/trips/{trip_id}/locks` 锁定已完成或受保护活动，生成可追溯的 `V1 → V2 → …` 正式版本快照与确认审计记录（必须 `user_confirmed: true` 且 `validation.overall === "PASS"` 才允许落库）。
 5. **只读周边食宿查询与离线演示模式**：提供基于高德周边搜索的每日住宿区域与餐饮候选建议（`/api/guide/nearby`），并支持 `?mode=mock` 纯内存武汉演示模式用于无密钥快速体验。
 
 ---
@@ -193,7 +193,7 @@ sequenceDiagram
 ## 核心创新点
 
 1. **单图双态门控架构（`v0.2.6-ab`）**：在 `WF_PlanPipeline` 与 `WF_Replan` 入口新增共用 Python 3.9 代码节点 [journey_workflow.py](agentarts/journey_workflow.py)，同一工作流兼容单城 LLM 规划链与多城确定性组合筛选链，并通过 `build_journey_release.py` 生成可离线校验的探针包与 Manifest。
-2. **多事件修订感知的最小必要重规划**：引入 `formal_version + event_revision + history_revision` 三重版本锁与 `locked_activity_ids` 不可变保护，面对交通延误与闭馆等多事件叠加时，未受影响站点保持 `keep`，只对受影响节点执行局部替换。
+2. **多事件修订感知的最小必要重规划**：引入 `formal_version + event_revision + history_revision` 三重版本锁与 `locked_activity_ids` 历史活动锁定保护，面对交通延误与闭馆等多事件叠加时，未受影响站点保持 `keep`，只对受影响节点执行局部替换。
 3. **AI 提案与确定性引擎双层防线（`UNKNOWN ≠ PASS`）**：AgentArts 不直接持有写库权限，所有 AI 候选必须经后端二次校验路线、预算（整数分）、开放规则与历史事实，且必须由用户明确触发 `user_confirmed: true` 才生成正式版本。
 4. **真实/模拟/未核实边界透明化**：前端与后端将高德/和风真实数据、AgentArts 推荐标识、以及 `simulation` 模拟异常与 `unverified` 规则严格区分展示，杜绝幻觉式“全部通过”。
 
@@ -243,7 +243,10 @@ sequenceDiagram
 ### 方式一：本地全栈联调启动（PowerShell）
 
 1. **配置环境变量**：分别复制模板并按需填写本地临时工具密钥（后端与前端本地代理需一致）：
-   - 后端模板：[backend/.env.example](backend/.env.example) → `backend/.env`（配置 `TRAVELGUARD_TOOL_API_KEY`；如需真实地图/天气，填写 `AMAP_API_KEY`、`QWEATHER_API_HOST`、`QWEATHER_API_KEY`；如需接入华为云 AgentArts，填写 `TRAVELGUARD_AGENTARTS_*` 并将 `TRAVELGUARD_AGENTARTS_ENABLED` 设为 `true`）
+   - 后端模板：[backend/.env.example](backend/.env.example) → `backend/.env`：
+     - 基础鉴权：`TRAVELGUARD_TOOL_API_KEY`（必填，与前端代理密钥一致）。
+     - 外部事实与地点规则：`AMAP_API_KEY`（高德 Web 服务路线与地点估算）、`QWEATHER_API_HOST` / `QWEATHER_API_KEY`（和风天气逐日预报），以及 **`TRAVELGUARD_RULES_PATH`**（指向维护方提供的已核实地点开闭馆/预约/票价规则 JSON 文件）。**真实 AI 规划与重规划强依赖有效的地点规则证据**：未配置 `TRAVELGUARD_RULES_PATH` 或规则未核实（包括默认 `data/` 下的离线模拟数据）时，规则状态保持 `UNKNOWN`，不会进入真实 AgentArts 规划分支且禁止提交正式版本。
+     - 华为云 AgentArts 联调开关：填写 `TRAVELGUARD_AGENTARTS_ENDPOINT`、`TRAVELGUARD_AGENTARTS_RUNTIME_NAME`、`TRAVELGUARD_AGENTARTS_API_KEY`；单城 AI 规划需开启 **`TRAVELGUARD_AGENTARTS_ENABLED=true`**，多城 AI 规划与局部重规划需同时开启 **`TRAVELGUARD_AGENTARTS_JOURNEY_ENABLED=true`**（联调模拟异常时可按需开启 `TRAVELGUARD_AGENTARTS_SIMULATION_ENABLED=true`；默认均为 `false`，关闭时自动降级为后端规则推荐）。
    - 前端模板：[frontend/.env.example](frontend/.env.example) → `frontend/.env`（配置 `TRAVELGUARD_API_BASE=http://127.0.0.1:8000` 与 `TRAVELGUARD_TOOL_KEY`）
 
 2. **启动后端服务**（终端 1，仓库根目录执行）：
