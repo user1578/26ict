@@ -12,7 +12,7 @@
 | `WF_PlanPipeline` | `1797250061746` | `1796723867991` |
 | `WF_Replan` | `1797250028696` | `1796739060127` |
 
-单城分支仍绑定 `WF_Plan`（`1796723063726`）、`WF_Budget`（`1796579998176`）和 `WF_Verify`（`1796578210605`）。原生导出的新版总控包包含上述绑定和两条子工作流。该包在本机保存，SHA-256 为 `1e4378772b4ef0c96fa73d2cd83fa2eaaf135c4f744aa625edaf54f092f64cee`。
+单城分支仍绑定 `WF_Plan`（`1796723063726`）、`WF_Budget`（`1796579998176`）和 `WF_Verify`（`1796578210605`）。原生导出的新版总控包包含上述绑定和两条子工作流（原始未脱敏导出包在本机留档，SHA-256 为 `1e4378772b4ef0c96fa73d2cd83fa2eaaf135c4f744aa625edaf54f092f64cee`）；其脱敏版已随本目录提交为 [TravelGuard_Main.jsonl](TravelGuard_Main.jsonl)（UTF-8 LF SHA-256 为 `21bd3d6e4b50e2dca6eeb2275c81bc86af006473fafe2cf31034299ebaf72be1`）。
 
 Playwright 从 React 网页完成杭州与南京两日行程。初规划和南京局部重规划分别取得 `travelguard.journey.plan.v1` 和 `travelguard.journey.replan.v1` 终态 SSE，网页两次均显示「AgentArts 推荐 · 后端已复核」。在 V1 上标注模拟闭馆后，候选将六合图书馆替换为六合博物馆新馆。确认后保存 V2，杭州活动、锁定记录、跨城交通、费用和 V1 快照保留。全程核验金额为 201 元，其中跨城交通 183 元。车票按公布票价录入。已付款保护由后端生命周期测试覆盖。 [上海虹桥至杭州东](https://train.qunar.com/train/tickets/shanghaihongqiao-to-hangzhoudong/2026-12-17) · [杭州东至南京南](https://train.qunar.com/train/tickets/hangzhoudong-to-nanjingnan/2026-12-18) · [南京六合博物馆参观信息](https://www.njlh.gov.cn/hdjln/rdhyn/202603/t20260320_5809700.html)
 
@@ -20,11 +20,22 @@ Playwright 从 React 网页完成杭州与南京两日行程。初规划和南�
 
 | 文件 | 用途 |
 | --- | --- |
-| [manifest.json](manifest.json) | 总控和两条工作流的目标版本、节点绑定、原生回滚包 SHA-256 |
+| [TravelGuard_Main.jsonl](TravelGuard_Main.jsonl) | `v0.2.6-ab` 总控及五条已发布依赖工作流的脱敏原生导出包（含 `WF_PlanPipeline` `1797250061746`、`WF_Replan` `1797250028696`） |
+| [manifest.json](manifest.json) | 总控和两条工作流的目标版本、节点绑定、`v0.2.5-ab` 原生回滚包 SHA-256 |
 | [journey_workflow.py](../../journey_workflow.py) | 两条工作流共用的 Python 3.9 代码节点 |
 | [TravelGuard_Journey_Probes.jsonl](TravelGuard_Journey_Probes.jsonl) | 两个采用 AgentArts 原生导出结构的工作流草案，用来在隔离空间单测代码节点和结束输出 |
 | [旅程初规划输入](inputs/journey-plan.json) · [南京闭馆重规划输入](inputs/journey-replan.json) | 可直接复制到控制台 `query` 的模拟 JSON 输入，保留 `data_mode=simulation` |
-| [TravelGuard_Main.jsonl](../../exports/TravelGuard_Main.jsonl) · [TravelGuard_workflows.jsonl](../../exports/TravelGuard_workflows.jsonl) | 保留原始总控和工作流发布依赖的脱敏回滚包 |
+| [v0.2.5-ab TravelGuard_Main.jsonl](../../exports/TravelGuard_Main.jsonl) · [TravelGuard_workflows.jsonl](../../exports/TravelGuard_workflows.jsonl) | 保留 `v0.2.5-ab` 原始总控和工作流发布依赖的脱敏回滚包 |
+
+## 脱敏与恢复说明
+
+- **脱敏清理项**：[TravelGuard_Main.jsonl](TravelGuard_Main.jsonl) 已清空租户标识（`domain_id`）、创建者账户与 ID（`creator`、`creator_id`、`created_by`、`updated_by`、`updater_id`）、OBS 内部路径（`dsl_path`、`ir_path`）、模型节点鉴权绑定（`auth_id`）及供应商凭据字段（`provider_auth_data`、`api_url`、`service_key`），并将模型身份标识按 `v0.2.5-ab` 脱敏包映射规则统一替换。
+- **结构保留项**：完整保留 `TravelGuard_Main` 控制器提示词、子工作流调用节点、`WF_PlanPipeline` (`v0.2.6-ab`) 与 `WF_Replan` (`v0.2.6-ab`) 的完整 DSL 连线、共用代码节点 `检查行程契约`（与 `agentarts/journey_workflow.py` 一致），以及单城分支 `WF_Plan` (`v0.2.3-ab`)、`WF_Budget` (`v0.2.0-batch`)、`WF_Verify` (`v0.2.0-batch`)。
+- **恢复与重新绑定步骤**：
+  1. 在华为云 AgentArts 控制台（如新建隔离空间）通过「智能体管理 → 多智能体 → 导入」导入 [TravelGuard_Main.jsonl](TravelGuard_Main.jsonl)。
+  2. 导入后在 `TravelGuard_Main` 控制器、`WF_Plan` 和 `WF_Replan` 的大模型节点中重新绑定已开通的 MaaS 模型（如 `deepseek-v4.1-flash-1017`）及出站鉴权凭据，核对 `WF_PlanPipeline`、`WF_Replan` 指向新空间对应的子工作流版本 ID。
+  3. 部署运行时（如 `travelguard-ab-021`）并在渠道管理配置入站 `API Key` 后，再于后端 `backend/.env` 中配置 `TRAVELGUARD_AGENTARTS_ENDPOINT`、`TRAVELGUARD_AGENTARTS_RUNTIME_NAME`、`TRAVELGUARD_AGENTARTS_API_KEY` 与开关 `TRAVELGUARD_AGENTARTS_ENABLED=true`、`TRAVELGUARD_AGENTARTS_JOURNEY_ENABLED=true`。
+  4. 如需仅在离线环境验证包结构与契约，运行下方「离线回放与恢复点」命令即可，不产生任何云端调用费用。
 
 探针包使用独立资源名和 UUID，可用于隔离环境单独验证代码节点。完整业务链通过已绑定的总控部署验收，实际版本与备份记录见上文。官方导入界面的勾选覆盖会影响同名资源，导入前核对目标空间和预览。 [华为云工作流导入导出](https://support.huaweicloud.com/lowcode-agentarts/agentarts_05_0058.html)
 
